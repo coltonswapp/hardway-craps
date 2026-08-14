@@ -80,6 +80,8 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     
     private var titleCenterXConstraint: NSLayoutConstraint?
     private var titleLeadingConstraint: NSLayoutConstraint?
+    private var titleCenterYConstraint: NSLayoutConstraint?
+    private var titleBottomConstraint: NSLayoutConstraint?
 
     var betAmount: Int {
         get {
@@ -168,6 +170,9 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Used for compact bet controls where we want the animated shift behavior.
     var shouldAnimateTitleShift: Bool = false
 
+    /// TriZone horizontal zone layout: chip centered above the control, title shifts down when a bet is placed.
+    var usesTopCenterChipLayout: Bool = false
+
     /// Direction for winnings chip animation. Default is .trailing (30 points from the trailing edge)
     var winningsAnimationDirection: WinningsAnimationDirection = .trailing
 
@@ -187,22 +192,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Offset for original bet winnings animation (separate from odds bet)
     /// Adjusts based on whether odds exist and bet chip has been shifted
     var originalBetWinningsOffset: CGPoint {
-        // Base offset: 20 points to the left of bet chip center
-        let baseOffset: CGFloat = -30
-        
-        // If odds exist in horizontal layout, bet chip is shifted left by 22 points
-        // (from -8 to -30 trailing constraint)
-        // Adjust offset to account for the shifted position
-        if let stack = oddsBetStack,
-           stack.oddsAmount > 0,
-           stack.layout == .horizontal {
-            // Bet chip is shifted left, so winnings should appear further left
-            // to maintain visual separation from both bet and odds chips
-            return CGPoint(x: baseOffset - 20, y: 0) // -30 total: further left when odds exist
-        }
-        
-        // No odds or vertical layout: use base offset
-        return CGPoint(x: baseOffset, y: 0)
+        return CGPoint(x: -30, y: 0)
     }
     
     /// Offset for odds bet winnings animation (can be customized separately)
@@ -253,9 +243,10 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Optional multiplayer chip style. If provided, uses MPSmallBetChip instead of SmallBetChip.
     var mpChipStyle: MPSmallBetChipStyle?
 
-    init(title: String? = nil, mpChipStyle: MPSmallBetChipStyle? = nil) {
+    init(title: String? = nil, mpChipStyle: MPSmallBetChipStyle? = nil, usesTopCenterChipLayout: Bool = false) {
         self.title = title
         self.mpChipStyle = mpChipStyle
+        self.usesTopCenterChipLayout = usesTopCenterChipLayout
         super.init(frame: .zero)
         setupView()
     }
@@ -305,10 +296,21 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
             // Create constraints for title alignment
             titleCenterXConstraint = titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor)
             titleLeadingConstraint = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
-            NSLayoutConstraint.activate([
-                titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-            ])
-            updateTitleConstraints()
+
+            if usesTopCenterChipLayout {
+                titleCenterYConstraint = titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+                titleBottomConstraint = titleLabel.bottomAnchor.constraint(
+                    equalTo: bottomAnchor, constant: -6)
+                NSLayoutConstraint.activate([
+                    titleCenterXConstraint!,
+                    titleCenterYConstraint!,
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+                ])
+                updateTitleConstraints()
+            }
         }
 
         // Apply bet view constraints (can be overridden by subclasses)
@@ -369,6 +371,11 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Update title alignment based on whether any bets exist (including odds)
     /// If any bet is present, align left; otherwise, align centered
     private func updateTitleAlignment() {
+        if usesTopCenterChipLayout {
+            updateTopCenterChipTitleAlignment()
+            return
+        }
+
         // On iPad, don't animate title - there's plenty of space
         if UIDevice.current.userInterfaceIdiom == .pad {
             titleAlignment = .centered
@@ -390,6 +397,21 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         // Shift title left when there's a bet
         let hasAnyBet = betAmount > 0 || oddsAmount > 0
         titleAlignment = hasAnyBet ? .left : .centered
+        betAmountDidChange()
+        syncUITestBetAccessibility()
+    }
+
+    private func updateTopCenterChipTitleAlignment() {
+        let hasBet = betAmount > 0
+
+        UIView.animate(
+            withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 1.0,
+            options: [.curveEaseInOut, .allowUserInteraction]
+        ) {
+            self.titleCenterYConstraint?.isActive = !hasBet
+            self.titleBottomConstraint?.isActive = hasBet
+            self.layoutIfNeeded()
+        }
         betAmountDidChange()
         syncUITestBetAccessibility()
     }
@@ -468,10 +490,17 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Override this method in subclasses to customize betView positioning
     /// Default implementation places betView on the trailing edge, vertically centered
     func configureBetViewConstraints() {
-        NSLayoutConstraint.activate([
-            betView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            betView.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
+        if usesTopCenterChipLayout {
+            NSLayoutConstraint.activate([
+                betView.centerXAnchor.constraint(equalTo: centerXAnchor),
+                betView.topAnchor.constraint(equalTo: topAnchor, constant: -12),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                betView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                betView.centerYAnchor.constraint(equalTo: centerYAnchor)
+            ])
+        }
     }
 
     @objc private func handleTap() {
@@ -602,10 +631,14 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         return superview.convert(betView.center, to: view)
     }
 
-    /// Position of the **main** bet chip (`betView`), ignoring the free-odds stack.
-    /// Use for line/place-bet collection, line-bet loss, and animations that must not snap to the odds chip
-    /// when `oddsAmount > 0` (see `getBetViewPosition`, which follows the odds chip when odds exist).
+    /// Position of the **main** line bet chip, ignoring the free-odds chip.
+    /// When `oddsBetStack` is active the visible line bet is `OddsBetStack.betChip`; `betView` is hidden.
+    /// Use for line-bet loss and other animations that must not snap to the odds chip when `oddsAmount > 0`
+    /// (see `getBetViewPosition`, which follows the odds chip when odds exist).
     func getBaseBetViewPosition(in view: UIView) -> CGPoint {
+        if let stack = oddsBetStack {
+            return stack.getBetPosition(in: view)
+        }
         guard let superview = betView.superview else { return .zero }
         return superview.convert(betView.center, to: view)
     }

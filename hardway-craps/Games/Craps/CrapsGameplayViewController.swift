@@ -13,7 +13,7 @@ class CrapsGameplayViewController: UIViewController {
 
   // MARK: - Managers
 
-  private var settingsManager: CrapsSettingsManager!
+  var settingsManager: CrapsSettingsManager!
   var sessionManager: CrapsSessionManager!
   var gameStateManager: CrapsGameStateManager!
   var passLineManager: CrapsPassLineManager!
@@ -26,6 +26,15 @@ class CrapsGameplayViewController: UIViewController {
   var rules: CrapsVariantRules
   var instructionTextProvider: CrapsInstructionTextProvider
   var isCrapless: Bool { variant == .crapless }
+
+  private var gameplayNavigationTitle: String {
+    switch variant {
+    case .standard:
+      return "Craps"
+    case .crapless:
+      return "Crapless"
+    }
+  }
 
   var topBar: UIStackView { topStackView }
   var bottomBar: UIStackView { bottomStackView }
@@ -41,6 +50,8 @@ class CrapsGameplayViewController: UIViewController {
   var passLineControlWidthConstraint: NSLayoutConstraint!
   var fieldControl: PlainControl!
   var comeBetControl: ComeBetControl!
+  /// One-roll Any 7 proposition (standard craps only), between Come and C&E.
+  var anySevenControl: PlainControl?
   /// Horizontal C / C&E / E proposition zones (standard craps only), beside Come.
   var cAndETriZoneControl: TriZoneBetControl?
   var dontPassControl: DontPassControl?
@@ -49,11 +60,14 @@ class CrapsGameplayViewController: UIViewController {
   // Spacing constraints for controls inside gameContainerView (adjustable per layout mode)
   var gameContainerSpacingConstraints: [NSLayoutConstraint] = []
   var flipDiceContainer: FlipDiceContainer!
+  var crapsAutoplayer: CrapsAutoplayer?
+  /// Dispatched `CrapsTableCommand`s for staggered autoplay placement (cancelled when autoplay stops).
+  var crapsAutoplayQueuedWorkItems: [DispatchWorkItem] = []
   private var balanceView: BalanceView!
   var instructionLabel: InstructionLabel!
-  private var hardwayView: QuadBetView?
+  var hardwayView: QuadBetView?
   private var makeEmView: UIView?
-  private var hornView: QuadBetView?
+  var hornView: QuadBetView?
   private var actionsView: UIView!
   var scrollContentView: UIView!
   private var scrollContentWidthConstraint: NSLayoutConstraint?
@@ -66,13 +80,6 @@ class CrapsGameplayViewController: UIViewController {
   var topStackView: UIStackView!
   var currentBetView: CurrentBetView!
   var topStackTopConstraint: NSLayoutConstraint!
-
-  // Track which line control (Pass or Don't Pass) was last used for rebet
-  private var lastLineControlUsed: PlainControl?
-
-  // Track if bets were manually removed (to prevent rebet)
-  var passLineManuallyRemoved: Bool = false
-  var dontPassManuallyRemoved: Bool = false
 
   // Track if bets were placed during point phase (before first roll) - lock after next roll
   var passLineBetPlacedDuringPointPhase: Bool = false
@@ -94,16 +101,6 @@ class CrapsGameplayViewController: UIViewController {
   private var resumingSession: GameSession?
 
   // MARK: - Computed Properties (Backward Compatibility)
-
-  /// Backward compatibility: Access rebet properties through pass line manager
-  private var rebetEnabled: Bool {
-    get { passLineManager.rebetEnabled }
-    set { passLineManager.setRebetEnabled(newValue) }
-  }
-  private var rebetAmount: Int {
-    get { passLineManager.rebetAmount }
-    set { passLineManager.setRebetAmount(newValue) }
-  }
 
   /// Backward compatibility: Access game through game state manager
   var game: CrapsGameStateManager {
@@ -159,6 +156,7 @@ class CrapsGameplayViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .black
+    title = gameplayNavigationTitle
 
     // Setup managers first
     setupManagers()
@@ -210,6 +208,19 @@ class CrapsGameplayViewController: UIViewController {
     // 2. Setup top stack view (instruction label and current bet)
     setupTopStackView()
 
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAutoplayStoppedNotification(_:)),
+      name: .crapsAutoplayDidStopFromUserInteraction,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAutoplayStoppedNotification(_:)),
+      name: .crapsAutoplayDidStopBankrupt,
+      object: nil
+    )
+
     // 4. Setup pass line control and odds control
     setupPassLineControls()
 
@@ -227,6 +238,7 @@ class CrapsGameplayViewController: UIViewController {
 
     setupComeBetControl()
     if !isCrapless {
+      setupAnySevenControl()
       setupCAndETriZoneControl()
     }
 
@@ -285,10 +297,7 @@ class CrapsGameplayViewController: UIViewController {
     gameStateManager = CrapsGameStateManager(variant: variant)
     gameStateManager.delegate = self
 
-    passLineManager = CrapsPassLineManager(
-      rebetEnabled: settingsManager.currentSettings.rebetEnabled,
-      rebetAmount: settingsManager.currentSettings.rebetAmount
-    )
+    passLineManager = CrapsPassLineManager()
     passLineManager.delegate = self
 
     specialBetsManager = CrapsSpecialBetsManager()
@@ -298,6 +307,16 @@ class CrapsGameplayViewController: UIViewController {
 
   deinit {
     NotificationCenter.default.removeObserver(self)
+  }
+
+  @objc private func handleAutoplayStoppedNotification(_ notification: Notification) {
+    refreshAutoplayNavigationChrome()
+    if notification.name == .crapsAutoplayDidStopBankrupt {
+      instructionLabel.showMessage(
+        "Autoplay stopped — not enough balance for minimum bets.", shouldFade: true)
+    } else if notification.name == .crapsAutoplayDidStopFromUserInteraction {
+      instructionLabel.showMessage("Autoplay stopped.", shouldFade: true)
+    }
   }
 
   @objc private func handleAppWillResignActive() {
@@ -341,6 +360,7 @@ class CrapsGameplayViewController: UIViewController {
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    stopCrapsAutoplaySilently()
     // Stop all tip observations
     NNTipManager.shared.stopAllTipObservations()
     // Save session if view controller is being dismissed (e.g., popped from navigation)
@@ -434,6 +454,7 @@ class CrapsGameplayViewController: UIViewController {
     if fieldControl.betAmount > 0 { concurrentCount += 1 }
     if let dp = dontPassControl, dp.betAmount > 0 { concurrentCount += 1 }
     if comeBetControl != nil && comeBetControl.betAmount > 0 { concurrentCount += 1 }
+    if let anySeven = anySevenControl, anySeven.betAmount > 0 { concurrentCount += 1 }
     if let cAndE = cAndETriZoneControl {
       for zone in TriZoneBetControl.Zone.allCases {
         if cAndE.betAmount(for: zone) > 0 {
@@ -520,11 +541,19 @@ class CrapsGameplayViewController: UIViewController {
       vc.onFixedRoll = { [weak self] total in
         self?.flipDiceContainer.rollFixedTotal(total)
       }
+      vc.autoplayInitiallyEnabled = crapsAutoplayer?.isRunning ?? false
+      vc.onAutoplayChanged = { [weak self] enabled in
+        self?.handleCrapsAutoplaySettingChanged(enabled: enabled)
+      }
       settingsVC = vc
     } else {
       let vc = CrapsSettingsViewController()
       vc.onFixedRoll = { [weak self] total in
         self?.flipDiceContainer.rollFixedTotal(total)
+      }
+      vc.autoplayInitiallyEnabled = crapsAutoplayer?.isRunning ?? false
+      vc.onAutoplayChanged = { [weak self] enabled in
+        self?.handleCrapsAutoplaySettingChanged(enabled: enabled)
       }
       settingsVC = vc
     }
@@ -667,7 +696,7 @@ class CrapsGameplayViewController: UIViewController {
 
   func setupPassLineControls() {
     // Create pass line control
-    passLineControl = PlainControl(title: "Pass Line")
+    passLineControl = PassLineControl(title: "Pass Line")
     passLineControl.translatesAutoresizingMaskIntoConstraints = false
     passLineControl.accessibilityIdentifier = "passLineControl"
     passLineControl.getSelectedChipValue = { [weak self] in
@@ -679,29 +708,6 @@ class CrapsGameplayViewController: UIViewController {
     passLineControl.onBetPlaced = { [weak self] amount in
       guard let self = self else { return }
       self.trackBet(amount: amount, type: .passLine)
-
-      // Check if a manual removal happened on either control before clearing the flag
-      // This prevents rebet from applying when a bet was manually moved between controls
-      let hadManualRemoval = self.passLineManuallyRemoved || self.dontPassManuallyRemoved
-
-      // Check if bet was moved from don't pass to pass line
-      // If lastLineControlUsed was pointing to don't pass, this is a manual move
-      let wasMovedFromOtherControl = self.lastLineControlUsed === self.dontPassControl
-
-      // Clear manual removal flag when new bet is placed
-      self.passLineManuallyRemoved = false
-
-      // Track bet for rebet functionality
-      self.trackBetForRebet(amount: self.passLineControl.betAmount)
-
-      // Only track as last used control if no manual removal happened and bet wasn't moved from other control
-      // This prevents rebet from applying when a bet was manually moved between controls
-      if !hadManualRemoval && !wasMovedFromOtherControl {
-        self.lastLineControlUsed = self.passLineControl
-      } else if wasMovedFromOtherControl {
-        // Bet was moved from don't pass - clear lastLineControlUsed to prevent rebet
-        self.lastLineControlUsed = nil
-      }
 
       self.balance -= amount
       self.updateCurrentBet()
@@ -731,15 +737,6 @@ class CrapsGameplayViewController: UIViewController {
       // Dismiss drag chip tip once user removes a bet (with delay to let them see it)
       NNTipManager.shared.dismissTip(CrapsTips.dragChipTip, afterDelay: 1.0)
       self.updatePassLineOddsVisibility()
-
-      // Mark that bet was manually removed to prevent rebet
-      self.passLineManuallyRemoved = true
-
-      // Always clear last line control used when bet is manually removed (even partially)
-      // This prevents rebet from applying when bet is moved to another controller
-      if self.lastLineControlUsed === self.passLineControl {
-        self.lastLineControlUsed = nil
-      }
     }
 
     passLineControl.addedBetCompletionHandler = { [weak self] in
@@ -747,11 +744,6 @@ class CrapsGameplayViewController: UIViewController {
       // Stop shimmer on both controls when bet is added to pass line
       self.passLineControl.stopTitleShimmer()
       self.dontPassControl?.stopTitleShimmer()
-
-      if self.lastLineControlUsed === self.dontPassControl {
-        // Bet was moved from don't pass - clear lastLineControlUsed to prevent rebet
-        self.lastLineControlUsed = nil
-      }
     }
 
     passLineControl.canRemoveBet = { [weak self] in
@@ -855,15 +847,17 @@ class CrapsGameplayViewController: UIViewController {
 
   private func updateComeBetControlState() {
     let shouldEnableCome = game.isPointPhase && betsAreOn
-    let shouldEnableCAndE = betsAreOn
+    let shouldEnablePropositionBets = betsAreOn
 
     UIView.animate(withDuration: 0.2) {
       if let comeBet = self.comeBetControl {
         comeBet.isUserInteractionEnabled = shouldEnableCome
         comeBet.alpha = shouldEnableCome ? 1.0 : 0.5
       }
-      self.cAndETriZoneControl?.isUserInteractionEnabled = shouldEnableCAndE
-      self.cAndETriZoneControl?.alpha = shouldEnableCAndE ? 1.0 : 0.5
+      self.anySevenControl?.isUserInteractionEnabled = shouldEnablePropositionBets
+      self.anySevenControl?.alpha = shouldEnablePropositionBets ? 1.0 : 0.5
+      self.cAndETriZoneControl?.isUserInteractionEnabled = shouldEnablePropositionBets
+      self.cAndETriZoneControl?.alpha = shouldEnablePropositionBets ? 1.0 : 0.5
     }
   }
 
@@ -939,6 +933,35 @@ class CrapsGameplayViewController: UIViewController {
     // Control will be added to gameContainerView in setupGameContainerView()
   }
 
+  func setupAnySevenControl() {
+    let control = PlainControl(title: "Any 7", usesTopCenterChipLayout: true)
+    control.translatesAutoresizingMaskIntoConstraints = false
+    control.isPerpetualBet = false
+    control.getSelectedChipValue = { [weak self] in
+      return self?.selectedChipValue ?? 1
+    }
+    control.getBalance = { [weak self] in
+      return self?.balance ?? 200
+    }
+    control.onBetPlaced = { [weak self] amount in
+      guard let self else { return }
+      self.trackBet(amount: amount, type: .anySeven)
+      self.balance -= amount
+      self.updateCurrentBet()
+      self.updateRollingState()
+    }
+    control.onBetRemoved = { [weak self] amount in
+      guard let self else { return }
+      self.balance += amount
+      self.updateCurrentBet()
+      self.updateRollingState()
+      NNTipManager.shared.dismissTip(CrapsTips.dragChipTip, afterDelay: 1.0)
+    }
+    control.isUserInteractionEnabled = false
+    control.alpha = 0.5
+    anySevenControl = control
+  }
+
   func setupCAndETriZoneControl() {
     cAndETriZoneControl = TriZoneBetControl(
       zones: [
@@ -988,19 +1011,6 @@ class CrapsGameplayViewController: UIViewController {
       guard let self = self else { return }
       self.trackBet(amount: amount, type: .dontPass)
 
-      let hadManualRemoval = self.passLineManuallyRemoved || self.dontPassManuallyRemoved
-      let wasMovedFromOtherControl = self.lastLineControlUsed === self.passLineControl
-
-      self.dontPassManuallyRemoved = false
-
-      self.trackBetForRebet(amount: dp.betAmount)
-
-      if !hadManualRemoval && !wasMovedFromOtherControl {
-        self.lastLineControlUsed = dp
-      } else if wasMovedFromOtherControl {
-        self.lastLineControlUsed = nil
-      }
-
       self.balance -= amount
       self.updateCurrentBet()
       self.updateRollingState()
@@ -1024,22 +1034,12 @@ class CrapsGameplayViewController: UIViewController {
       self.updateRollingState()
       NNTipManager.shared.dismissTip(CrapsTips.dragChipTip, afterDelay: 1.0)
       self.updatePassLineOddsVisibility()
-
-      self.dontPassManuallyRemoved = true
-
-      if self.lastLineControlUsed === dp {
-        self.lastLineControlUsed = nil
-      }
     }
 
     dp.addedBetCompletionHandler = { [weak self] in
       guard let self = self else { return }
       self.passLineControl.stopTitleShimmer()
       dp.stopTitleShimmer()
-
-      if self.lastLineControlUsed === self.passLineControl {
-        self.lastLineControlUsed = nil
-      }
     }
 
     dp.canRemoveBet = { [weak self] in
@@ -1092,6 +1092,9 @@ class CrapsGameplayViewController: UIViewController {
     gameContainerView.addSubview(pointStack)
     gameContainerView.addSubview(fieldControl)
     gameContainerView.addSubview(comeBetControl)
+    if let anySeven = anySevenControl {
+      gameContainerView.addSubview(anySeven)
+    }
     if let cAndE = cAndETriZoneControl {
       gameContainerView.addSubview(cAndE)
     }
@@ -1100,10 +1103,12 @@ class CrapsGameplayViewController: UIViewController {
       gameContainerView.addSubview(dontPass)
     }
 
-    let spacing: CGFloat = 12
+    let spacing: CGFloat = 6
 
     comeBetControl.setContentHuggingPriority(.required, for: .vertical)
     comeBetControl.setContentCompressionResistancePriority(.required, for: .vertical)
+    anySevenControl?.setContentHuggingPriority(.required, for: .vertical)
+    anySevenControl?.setContentCompressionResistancePriority(.required, for: .vertical)
     cAndETriZoneControl?.setContentHuggingPriority(.required, for: .vertical)
     cAndETriZoneControl?.setContentCompressionResistancePriority(.required, for: .vertical)
     fieldControl.setContentHuggingPriority(.required, for: .vertical)
@@ -1164,15 +1169,20 @@ class CrapsGameplayViewController: UIViewController {
 
       constraints += [pointToComeSpacing]
 
-      if let cAndE = cAndETriZoneControl {
+      if let cAndE = cAndETriZoneControl, let anySeven = anySevenControl {
         constraints += [
           comeBetControl.leadingAnchor.constraint(
             equalTo: gameContainerView.leadingAnchor, constant: 16),
-          comeBetControl.trailingAnchor.constraint(
+          anySeven.leadingAnchor.constraint(
+            equalTo: comeBetControl.trailingAnchor, constant: spacing),
+          anySeven.trailingAnchor.constraint(
             equalTo: cAndE.leadingAnchor, constant: -spacing),
           comeBetControl.topAnchor.constraint(equalTo: cAndE.topAnchor),
           comeBetControl.bottomAnchor.constraint(equalTo: cAndE.bottomAnchor),
-          comeBetControl.widthAnchor.constraint(equalTo: cAndE.widthAnchor, multiplier: 1.25),
+          anySeven.topAnchor.constraint(equalTo: cAndE.topAnchor),
+          anySeven.bottomAnchor.constraint(equalTo: cAndE.bottomAnchor),
+          comeBetControl.widthAnchor.constraint(equalTo: cAndE.widthAnchor, multiplier: 0.85),
+          anySeven.widthAnchor.constraint(equalTo: cAndE.widthAnchor, multiplier: 0.5),
           cAndE.trailingAnchor.constraint(equalTo: gameContainerView.trailingAnchor, constant: -16),
           comeToFieldSpacing,
         ]
@@ -1310,10 +1320,34 @@ class CrapsGameplayViewController: UIViewController {
       // Do something when roll starts
     }
 
-    flipDiceContainer.onRollComplete = { [weak self] die1, die2, total in
+    flipDiceContainer.onUserInitiatedRollAttempt = { [weak self] in
+      self?.crapsAutoplayer?.cancelDueToUserInteraction()
+      self?.refreshAutoplayNavigationChrome()
+    }
 
-      // Handle winnings based on roll
-      self?.handleRollResult(die1: die1, die2: die2, total: total)
+    flipDiceContainer.onRollComplete = { [weak self] die1, die2, total in
+      guard let self else { return }
+      // Snapshot before resolution — `handleRollResult` applies `game.processRoll`.
+      let hadPoint = self.game.isPointPhase
+      let pointBefore = self.game.currentPoint
+      let passBetBeforeResolution = self.passLineControl.betAmount
+
+      let passLineLostThisRoll: Bool
+      if hadPoint, let pointNumber = pointBefore {
+        passLineLostThisRoll =
+          self.game.rules.passLinePointEvent(for: total, pointNumber: pointNumber) == .sevenOut
+      } else {
+        passLineLostThisRoll =
+          passBetBeforeResolution > 0
+          && self.game.rules.passLineComeOutEvent(for: total) == .passLineLoss
+      }
+
+      self.handleRollResult(die1: die1, die2: die2, total: total)
+
+      let hitPassLinePoint = hadPoint && pointBefore == total
+      self.crapsAutoplayer?.notifyRollResolved(
+        hitPassLinePoint: hitPassLinePoint,
+        passLineLost: passLineLostThisRoll)
     }
 
     flipDiceContainer.onDisabledTap = { [weak self] in
@@ -1658,7 +1692,8 @@ class CrapsGameplayViewController: UIViewController {
     var betControls: [SmallControl] = []
     for controlInfo in controls {
       let control = SmallControl(
-        dieValue1: controlInfo.dieValue1, dieValue2: controlInfo.dieValue2, odds: controlInfo.odds)
+        dieValue1: controlInfo.dieValue1, dieValue2: controlInfo.dieValue2, odds: controlInfo.odds,
+        hidesOddsWhileBetting: betType == .horn)
       control.translatesAutoresizingMaskIntoConstraints = false
       control.isPerpetualBet = isPerpetual
       control.getSelectedChipValue = { [weak self] in
@@ -2012,6 +2047,7 @@ class CrapsGameplayViewController: UIViewController {
     placeAcrossButton.isEnabled = betsAreOn
     PlaceAcrossMenuPresenter.configureButton(
       placeAcrossButton,
+      variant: variant,
       balanceProvider: { [weak self] in self?.balance ?? 0 },
       selectedChipProvider: { [weak self] in self?.selectedChipValue ?? 5 }
     ) { [weak self] allocation in
@@ -2218,7 +2254,7 @@ class CrapsGameplayViewController: UIViewController {
   }
 
   /// Variant-aware max free odds (standard 3-4-5×; crapless includes 2,3,11,12 per `CrapsVariantRules`).
-  private func maxOddsMultiplier(for pointNumber: Int) -> Int {
+  func maxOddsMultiplier(for pointNumber: Int) -> Int {
     rules.maxOddsMultiplier(for: pointNumber)
   }
 
@@ -2379,11 +2415,6 @@ class CrapsGameplayViewController: UIViewController {
     guard betsAreOn else {
       return
     }
-
-    // Clear manual removal flag since this is a game outcome loss (not manual removal)
-    // This allows rebet to apply after game outcome losses
-    // Note: We already checked betAmount > 0 in the guard, so we know there's a bet
-    passLineManuallyRemoved = false
 
     // Process loss through manager
     let betAmount = passLineControl.betAmount
@@ -2558,7 +2589,6 @@ class CrapsGameplayViewController: UIViewController {
     guard betAmount > 0, let dp = dontPassControl else { return }
     guard betsAreOn else { return }
 
-    dontPassManuallyRemoved = false
     flipDiceContainer.disableRolling()
 
     dp.oddsBetStack?.endPayoutAnimation()
@@ -3779,6 +3809,33 @@ class CrapsGameplayViewController: UIViewController {
       }
     }
 
+    // Any 7: one-roll proposition; bet stays on table after a win until manually removed or a miss
+    if let anySeven = anySevenControl, anySeven.betAmount > 0 {
+      let result = specialBetsManager.evaluateAnySevenBet(
+        total: total, betAmount: anySeven.betAmount)
+
+      if result.isWin {
+        guard betsAreOn else {
+          return (winMessages, winningBets)
+        }
+
+        winningBets.append(
+          WinningBet(
+            control: anySeven, winAmount: result.winAmount, odds: result.oddsMultiplier,
+            isBonus: false, description: "Any 7"))
+
+        Timing.after(Timing.BottomControls.fieldWinDelay) { [weak self] in
+          guard let self else { return }
+          self.animateWinningsAndBetTogether(
+            for: anySeven, odds: result.oddsMultiplier, keepBetOnControl: true)
+        }
+
+        if case .none = event {
+          winMessages.append("Any 7 wins! You won $\(result.winAmount).")
+        }
+      }
+    }
+
     // Lay bets win on 7 during point phase (seven-out); off on come-out, matching place-bet working rules.
     if total == 7 && wasInPointPhase && betsAreOn {
       let layWinners = pointStack.getPointControlsWithLayBets()
@@ -3918,6 +3975,8 @@ class CrapsGameplayViewController: UIViewController {
         makeEmBets.append(bet)
       } else if bet.control === cAndETriZoneControl {
         hornBets.append(bet)
+      } else if bet.control === anySevenControl {
+        hornBets.append(bet)
       } else if bet.control is AnyHornControl {
         hornBets.append(bet)
       }
@@ -4033,73 +4092,13 @@ class CrapsGameplayViewController: UIViewController {
     }
   }
 
-  // MARK: - Rebet Functionality
-
-  private func trackBetForRebet(amount: Int) {
-    passLineManager.trackBetForRebet(amount: amount)
-  }
-
-  func applyRebetIfNeeded() {
-    // Don't apply rebet if either control had a bet manually removed
-    // This prevents rebet when user manually removed a bet, even if lastLineControlUsed is set
-    if passLineManuallyRemoved || dontPassManuallyRemoved {
-      return
-    }
-
-    // Determine which control to apply rebet to based on last used
-    let targetControl: PlainControl
-    let currentBet: Int
-
-    if let lastUsed = lastLineControlUsed {
-      // Use whichever control was last used (pass line or don't pass)
-      targetControl = lastUsed
-      currentBet = lastUsed.betAmount
-
-      // Check if bet was manually removed for this specific control
-      // If manually removed, don't rebet even if currentBet == 0
-      if (targetControl === passLineControl && passLineManuallyRemoved)
-        || (targetControl === dontPassControl && dontPassManuallyRemoved)
-      {
-        return
-      }
-
-      // If currentBet == 0 but manual removal flag is false, that means the bet was lost
-      // In that case, we should still try to apply rebet (calculateRebetAmount handles currentBetAmount == 0)
-      // Only skip if currentBet == 0 AND we don't have a lastUsed control (which shouldn't happen here)
-    } else {
-      // No lastLineControlUsed set - check which control currently has a bet
-      if passLineControl.betAmount > 0 {
-        targetControl = passLineControl
-        currentBet = passLineControl.betAmount
-      } else if let dp = dontPassControl, dp.betAmount > 0 {
-        targetControl = dp
-        currentBet = dp.betAmount
-      } else {
-        // No active line bet and no history - don't apply rebet
-        return
-      }
-    }
-
-    // Calculate rebet amount to apply
-    // calculateRebetAmount handles the case where currentBetAmount == 0 (bet was lost)
-    if let rebetAmount = passLineManager.calculateRebetAmount(
-      currentBetAmount: currentBet, balance: balance)
-    {
-      // Deduct from balance and set bet on the control that was last used
-      balance -= rebetAmount
-      targetControl.setDirectBet(rebetAmount)
-      updateCurrentBet()
-
-      // Update lastLineControlUsed to reflect where rebet was applied
-      lastLineControlUsed = targetControl
-    }
-  }
-
   // MARK: - Animation Methods
 
   /// Animate winnings and original bet together (for one-time bets like field)
   /// Uses ChipAnimationHelper for consistent animations
-  private func animateWinningsAndBetTogether(for control: PlainControl, odds: Double) {
+  private func animateWinningsAndBetTogether(
+    for control: PlainControl, odds: Double, keepBetOnControl: Bool = false
+  ) {
     guard control.betAmount > 0 else { return }
 
     let betAmount = control.betAmount
@@ -4111,7 +4110,8 @@ class CrapsGameplayViewController: UIViewController {
       for: control,
       betAmount: betAmount,
       winAmount: winAmount,
-      offset: offset
+      offset: offset,
+      keepBetOnControl: keepBetOnControl
     ) { [weak self] amount in
       guard let self = self else { return }
       self.balance += amount
@@ -4300,6 +4300,9 @@ class CrapsGameplayViewController: UIViewController {
     if let field = fieldControl {
       controls.append(field)
     }
+    if let anySeven = anySevenControl {
+      controls.append(anySeven)
+    }
     if let dontPass = dontPassControl {
       controls.append(dontPass)
     }
@@ -4358,17 +4361,18 @@ class CrapsGameplayViewController: UIViewController {
   }
 
   /// Check if any betting control has a bet placed
-  private func hasAnyBetPlaced() -> Bool {
+  func hasAnyBetPlaced() -> Bool {
     let allControls = getAllBettingControls()
     if allControls.contains(where: { $0.betAmount > 0 }) { return true }
     if comeBetControl != nil && comeBetControl.betAmount > 0 { return true }
+    if let anySeven = anySevenControl, anySeven.betAmount > 0 { return true }
     if let cAndE = cAndETriZoneControl, cAndE.totalBetAmount > 0 { return true }
     return false
   }
 
   // MARK: - Action Methods
 
-  @objc private func toggleBetsTapped() {
+  @objc func toggleBetsTapped() {
     betsAreOn.toggle()
 
     // Find the toggle button in the actions view to update its appearance
@@ -4406,7 +4410,7 @@ class CrapsGameplayViewController: UIViewController {
     updateComeBetControlState()
   }
 
-  @objc private func collectBetsTapped() {
+  @objc func collectBetsTapped() {
     // Collect all bets, but skip pass line and don't pass only when point is ON
     let allControls = getAllBettingControls()
     var controlsToCollect: [PlainControl] = []
@@ -4485,29 +4489,48 @@ class CrapsGameplayViewController: UIViewController {
     HapticsHelper.successHaptic()
   }
 
-  /// Standard six box numbers only; on crapless, 2/3/11/12 are unchanged (same outside/inside split as standard).
-  private func applyPlaceAcross(_ allocation: PlaceAcrossAllocation) {
+  func applyPlaceAcross(_ allocation: PlaceAcrossAllocation) {
     guard betsAreOn else { return }
+    guard allocation.variant == variant else { return }
     guard let pointStack = pointStack else { return }
-    guard balance >= allocation.total else {
+
+    let skipNumber = game.currentPoint
+    let chipCost = allocation.chipCostSkipping(pointNumber: skipNumber)
+
+    guard balance >= chipCost else {
       instructionLabel.showMessage("Not enough balance for this spread.", shouldFade: true)
       HapticsHelper.lightHaptic()
       return
     }
 
-    let outsidePoints = [4, 5, 9, 10]
-    let insidePoints = [6, 8]
+    let insideBoxes: Set<Int> = [6, 8]
+    let outsidePoints = rules.orderedPointNumbers.filter { !insideBoxes.contains($0) }
+    let insidePoints = rules.orderedPointNumbers.filter { insideBoxes.contains($0) }
+
+    var placedTotal = 0
+
     for n in outsidePoints {
+      if let skipNumber, n == skipNumber { continue }
       guard let control = pointStack.getPointControl(for: n) else { continue }
       control.addBetWithAnimation(allocation.outsideEach)
+      placedTotal += allocation.outsideEach
     }
     for n in insidePoints {
+      if let skipNumber, n == skipNumber { continue }
       guard let control = pointStack.getPointControl(for: n) else { continue }
       control.addBetWithAnimation(allocation.insideEach)
+      placedTotal += allocation.insideEach
     }
 
+    let outsideLabel = PlaceAcrossAllocator.outsideBoxesInstructionLabel(for: variant)
+    let skipNote: String
+    if let pn = skipNumber {
+      skipNote = " Skipping \(pn) (point)."
+    } else {
+      skipNote = ""
+    }
     instructionLabel.showMessage(
-      "Across $\(allocation.total): $\(allocation.outsideEach) on 4/5/9/10, $\(allocation.insideEach) on 6 & 8.",
+      "Across $\(placedTotal): $\(allocation.outsideEach) on \(outsideLabel), $\(allocation.insideEach) on 6 & 8.\(skipNote)",
       shouldFade: true
     )
     HapticsHelper.successHaptic()
@@ -4651,6 +4674,8 @@ class CrapsGameplayViewController: UIViewController {
 
 extension CrapsGameplayViewController: ChipSelectorDelegate {
   func chipSelector(_ selector: ChipSelector, didSelectChipWithValue value: Int) {
+    crapsAutoplayer?.cancelDueToUserInteraction()
+    refreshAutoplayNavigationChrome()
   }
 }
 
@@ -4672,10 +4697,6 @@ extension CrapsGameplayViewController: UIScrollViewDelegate {
 
 extension CrapsGameplayViewController: CrapsSettingsManagerDelegate {
   func settingsDidChange(_ settings: CrapsSettings) {
-    // Update pass line manager with new rebet settings
-    passLineManager.updateRebetSettings(
-      enabled: settings.rebetEnabled, amount: settings.rebetAmount)
-
     // Only rebuild bet views if bonus bet settings actually changed
     let currentBonusSettings = (
       hardways: settings.hardwaysEnabled, makeEm: settings.makeEmEnabled, horn: settings.hornEnabled
@@ -4770,11 +4791,6 @@ extension CrapsGameplayViewController: CrapsPassLineManagerDelegate {
 
   func passLineOddsLossProcessed(lostAmount: Int) {
     // Odds loss processed - animations handled in handlePassLineOddsLoss
-  }
-
-  func rebetAmountDidUpdate(amount: Int) {
-    // Update settings manager with new rebet amount
-    settingsManager.setRebetAmount(amount)
   }
 }
 
