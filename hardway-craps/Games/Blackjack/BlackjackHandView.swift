@@ -105,7 +105,17 @@ class BlackjackHandView: UIControl {
   /// When set, layout scales down as card count increases (e.g. compact mode). Closure takes current card count and returns a factor (e.g. 1.0 for ≤4 cards, 0.85 for 5, 0.75 for 6).
   var countBasedScaleFactor: ((Int) -> CGFloat)?
   private var currentCountScaleFactor: CGFloat = 1.0
-  private var effectiveScale: CGFloat { scale * currentCountScaleFactor }
+  private var effectiveScale: CGFloat { scale * displaySizeMultiplier * currentCountScaleFactor }
+
+  private(set) var displaySizeMultiplier: CGFloat = 1
+
+  func setDisplaySizeMultiplier(_ multiplier: CGFloat) {
+    guard displaySizeMultiplier != multiplier else { return }
+    displaySizeMultiplier = multiplier
+    updateCards(animated: false)
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
 
   init(
     stackDirection: StackDirection, hidesFirstCard: Bool, scale: CGFloat = 1,
@@ -635,12 +645,12 @@ class BlackjackHandView: UIControl {
 
     totalLabel.translatesAutoresizingMaskIntoConstraints = false
     totalLabel.font = .systemFont(ofSize: 22, weight: .semibold)  // Always full size, not scaled with cards
-    totalLabel.textColor = .white
+    totalLabel.textColor = HardwayColors.primaryText
     totalLabel.textAlignment = .left
 
     alternativeTotalLabel.translatesAutoresizingMaskIntoConstraints = false
     alternativeTotalLabel.font = .systemFont(ofSize: 16, weight: .regular)  // Always full size, not scaled with cards
-    alternativeTotalLabel.textColor = .white.withAlphaComponent(0.7)
+    alternativeTotalLabel.textColor = HardwayColors.primaryText.withAlphaComponent(0.7)
     alternativeTotalLabel.textAlignment = .left
     alternativeTotalLabel.isHidden = true
 

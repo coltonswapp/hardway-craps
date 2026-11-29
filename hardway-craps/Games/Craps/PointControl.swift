@@ -22,8 +22,7 @@ class PointControl: PlainControl {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    label.font = .systemFont(ofSize: isIPad ? 34 : 24, weight: .medium)
+    label.font = .systemFont(ofSize: 24, weight: .medium)
     label.textColor = HardwayColors.label
     label.isUserInteractionEnabled = false
     return label
@@ -33,9 +32,8 @@ class PointControl: PlainControl {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    label.font = .systemFont(ofSize: isIPad ? 18 : 12, weight: .regular)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.6)
+    label.font = .systemFont(ofSize: 12, weight: .regular)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.6))
     label.isUserInteractionEnabled = false
     return label
   }()
@@ -46,9 +44,8 @@ class PointControl: PlainControl {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    label.font = .systemFont(ofSize: isIPad ? 13 : 9, weight: .medium)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.5)
+    label.font = .systemFont(ofSize: 9, weight: .medium)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.5))
     label.text = "LAY"
     label.alpha = 0
     label.isUserInteractionEnabled = false
@@ -59,9 +56,8 @@ class PointControl: PlainControl {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    label.font = .systemFont(ofSize: isIPad ? 13 : 9, weight: .medium)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.5)
+    label.font = .systemFont(ofSize: 9, weight: .medium)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.5))
     label.text = "PLACE"
     label.alpha = 0
     label.isUserInteractionEnabled = false
@@ -76,7 +72,7 @@ class PointControl: PlainControl {
   private let layHighlightOverlay: UIView = {
     let v = UIView()
     v.translatesAutoresizingMaskIntoConstraints = false
-    v.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
+    v.backgroundColor = HardwayColors.adaptive(.dropFill, dark: UIColor.systemBlue.withAlphaComponent(0.15))
     v.alpha = 0
     v.isUserInteractionEnabled = false
     return v
@@ -85,21 +81,17 @@ class PointControl: PlainControl {
   private let placeHighlightOverlay: UIView = {
     let v = UIView()
     v.translatesAutoresizingMaskIntoConstraints = false
-    v.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
+    v.backgroundColor = HardwayColors.adaptive(.dropFill, dark: UIColor.systemBlue.withAlphaComponent(0.15))
     v.alpha = 0
     v.isUserInteractionEnabled = false
     return v
   }()
 
   private let topSeparator: UIView = {
-    let v = UIView()
-    v.translatesAutoresizingMaskIntoConstraints = false
-    v.backgroundColor = HardwayColors.label.withAlphaComponent(0.15)
-    v.isUserInteractionEnabled = false
+    let v = GameTableDivider(darkColor: HardwayColors.label.withAlphaComponent(0.15))
     v.alpha = 0
     return v
   }()
-
   private let zoneStack: UIStackView = {
     let sv = UIStackView()
     sv.translatesAutoresizingMaskIntoConstraints = false
@@ -112,6 +104,7 @@ class PointControl: PlainControl {
 
   // MARK: - Drag Tracking State
 
+  private var numberLabelTopConstraint: NSLayoutConstraint?
   private var highlightedZone: Zone?
   private var dragTrackingLink: CADisplayLink?
   private var originalBorderWidthForDrag: CGFloat = 0
@@ -214,6 +207,7 @@ class PointControl: PlainControl {
     v.translatesAutoresizingMaskIntoConstraints = false
     v.backgroundColor = HardwayColors.surfaceGray
     v.layer.cornerRadius = 16
+    CrapsControlOutline.apply(to: v)
     v.clipsToBounds = true
     return v
   }()
@@ -261,7 +255,9 @@ class PointControl: PlainControl {
     layBetChip.translatesAutoresizingMaskIntoConstraints = false
     addSubview(layBetChip)
 
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
+    let numberTop = numberLabel.topAnchor.constraint(
+      equalTo: layZoneView.bottomAnchor, constant: layoutMetrics.pointNumberTopSpacing)
+    numberLabelTopConstraint = numberTop
 
     NSLayoutConstraint.activate([
       backgroundContainer.topAnchor.constraint(equalTo: topAnchor),
@@ -292,11 +288,10 @@ class PointControl: PlainControl {
       topSeparator.leadingAnchor.constraint(equalTo: layZoneView.leadingAnchor),
       topSeparator.trailingAnchor.constraint(equalTo: layZoneView.trailingAnchor),
       topSeparator.bottomAnchor.constraint(equalTo: layZoneView.bottomAnchor),
-      topSeparator.heightAnchor.constraint(equalToConstant: 1),
 
       // Number + odds: upper portion so come bet doesn't obscure them
       numberLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-      numberLabel.topAnchor.constraint(equalTo: layZoneView.bottomAnchor, constant: isIPad ? 8 : 4),
+      numberTop,
 
       oddsLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
       oddsLabel.topAnchor.constraint(equalTo: numberLabel.bottomAnchor, constant: 2),
@@ -321,6 +316,17 @@ class PointControl: PlainControl {
     betView.isAccessibilityElement = true
     betView.accessibilityIdentifier = "pointPlaceBetChip.\(pointNumber)"
     betView.accessibilityLabel = "Place bet on \(pointNumber)"
+
+    applyLayoutMetrics(layoutMetrics)
+  }
+
+  override func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+    super.applyLayoutMetrics(metrics)
+    numberLabel.font = .systemFont(ofSize: metrics.pointNumberFontSize, weight: .medium)
+    oddsLabel.font = .systemFont(ofSize: metrics.pointOddsFontSize, weight: .regular)
+    layZoneLabel.font = .systemFont(ofSize: metrics.pointZoneLabelFontSize, weight: .medium)
+    placeZoneLabel.font = .systemFont(ofSize: metrics.pointZoneLabelFontSize, weight: .medium)
+    numberLabelTopConstraint?.constant = metrics.pointNumberTopSpacing
   }
 
   // MARK: - PlainControl Overrides
@@ -376,7 +382,8 @@ class PointControl: PlainControl {
       options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
     ) {
       self.backgroundContainer.layer.borderColor =
-        UIColor.systemBlue.withAlphaComponent(0.4).cgColor
+        HardwayColors.adaptive(.dropBorder, dark: UIColor.systemBlue.withAlphaComponent(0.4))
+          .resolvedColor(with: self.traitCollection).cgColor
       self.backgroundContainer.layer.borderWidth = 2
     }
 

@@ -20,6 +20,7 @@ final class PassLineTwoPlayerControl: PlainControl {
     private var betViewB: MPSmallBetChip!
     /// Always-visible tap target for the B slot so the right chip is tappable when amount is 0 (chip hides when empty).
     private var bSlotTapTarget: UIView!
+    private var bSlotSizeConstraints: [NSLayoutConstraint] = []
 
     /// Called when the user taps to place a bet (either side). VC assigns slot (first bettor = A, second = B) and calls addBet(amount, to: slot).
     var onPlaceBetRequested: (() -> Void)?
@@ -81,17 +82,20 @@ final class PassLineTwoPlayerControl: PlainControl {
         ])
 
         // B slot: tap target is always visible so the right side is tappable when B has no bet.
-        let chipHeight: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 30 * 1.25 : 30
+        let chipHeight = layoutMetrics.smallChipSize
         bSlotTapTarget = UIView()
         bSlotTapTarget.translatesAutoresizingMaskIntoConstraints = false
         bSlotTapTarget.backgroundColor = .clear
         bSlotTapTarget.isUserInteractionEnabled = true
         addSubview(bSlotTapTarget)
+        let tapWidth = bSlotTapTarget.widthAnchor.constraint(equalToConstant: chipHeight)
+        let tapHeight = bSlotTapTarget.heightAnchor.constraint(equalToConstant: chipHeight)
+        bSlotSizeConstraints = [tapWidth, tapHeight]
         NSLayoutConstraint.activate([
             bSlotTapTarget.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             bSlotTapTarget.centerYAnchor.constraint(equalTo: centerYAnchor),
-            bSlotTapTarget.widthAnchor.constraint(equalToConstant: chipHeight),
-            bSlotTapTarget.heightAnchor.constraint(equalToConstant: chipHeight),
+            tapWidth,
+            tapHeight,
         ])
 
         betViewB = MPSmallBetChip(style: .blue)
@@ -102,6 +106,13 @@ final class PassLineTwoPlayerControl: PlainControl {
         ])
         bringSubviewToFront(betViewB)
         bringSubviewToFront(chipA)
+    }
+
+    override func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        super.applyLayoutMetrics(metrics)
+        for constraint in bSlotSizeConstraints {
+            constraint.constant = metrics.smallChipSize
+        }
     }
 
     private func setupTwoPlayerGestures() {

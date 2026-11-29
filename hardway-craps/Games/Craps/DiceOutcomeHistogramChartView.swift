@@ -13,6 +13,7 @@ struct DiceOutcomeHistogramChartView: View {
   /// Bins for totals 2...12; index i = count for (i + 2).
   let counts: [Int]
 
+  @ScaledMetric(relativeTo: .subheadline) private var readoutHeight: CGFloat = 58
   @State private var selectedDiceTotal: Int?
   @State private var ruleXInGeometry: CGFloat?
   @State private var scrubPointInGeometry: CGPoint?
@@ -51,7 +52,23 @@ struct DiceOutcomeHistogramChartView: View {
   }
 
   var body: some View {
-    configuredChart
+    VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 6) {
+        if let total = selectedDiceTotal {
+          diceTooltipCopy(diceTotal: total)
+        } else {
+          Text("Dice outcomes").font(.subheadline.weight(.semibold))
+          Text("Touch and drag to explore")
+            .font(.subheadline)
+            .foregroundStyle(Color(uiColor: .secondaryLabel))
+        }
+      }
+      .foregroundStyle(Color(uiColor: .label))
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(height: readoutHeight, alignment: .topLeading)
+      .accessibilityElement(children: .combine)
+      configuredChart
+    }
       .padding(.vertical, 8)
       .onChange(of: lockOuterScrollForChart) { _, locked in
         lockParentVerticalScrollWhileDragging?(locked)
@@ -87,7 +104,7 @@ struct DiceOutcomeHistogramChartView: View {
             if let label = value.as(String.self) {
               Text(label)
                 .font(.caption2)
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
             }
           }
         }
@@ -111,15 +128,6 @@ struct DiceOutcomeHistogramChartView: View {
       ZStack(alignment: .topLeading) {
         scrubRuleLine(plotFrame: plotFrame)
 
-        if let t = selectedDiceTotal {
-          let anchorX = scrubTooltipAnchorX(proxy: proxy, plotFrame: plotFrame, diceTotal: t)
-          let tooltipCenter = ChartScrub.chartTooltipCenter(anchorX: anchorX, plot: plotFrame)
-
-          diceTooltipCard(diceTotal: t)
-            .frame(maxWidth: ChartScrub.tooltipMaxWidth, alignment: .leading)
-            .position(x: tooltipCenter.x, y: tooltipCenter.y)
-        }
-
         ChartPlotScrubLayer(
           plotFrame: plotFrame,
           lockParentScroll: $lockOuterScrollForChart,
@@ -142,25 +150,8 @@ struct DiceOutcomeHistogramChartView: View {
         path.move(to: CGPoint(x: ruleX, y: plotFrame.minY))
         path.addLine(to: CGPoint(x: ruleX, y: plotFrame.maxY))
       }
-      .stroke(Color(HardwayColors.label), style: StrokeStyle(lineWidth: 1, dash: [4]))
+      .stroke(Color(uiColor: .secondaryLabel), style: StrokeStyle(lineWidth: 1, dash: [4]))
     }
-  }
-
-  private func scrubTooltipAnchorX(proxy: ChartProxy, plotFrame: CGRect, diceTotal: Int) -> CGFloat {
-    if let rx = ruleXInGeometry {
-      return rx
-    }
-    if let xPosition = proxy.position(forX: String(diceTotal)) {
-      return plotFrame.origin.x + xPosition
-    }
-    return plotFrame.midX
-  }
-
-  private func diceTooltipCard(diceTotal: Int) -> some View {
-    diceTooltipCopy(diceTotal: diceTotal)
-      .padding(8)
-      .background(Color.black.opacity(0.8))
-      .cornerRadius(8)
   }
 
   private func diceTooltipCopy(diceTotal: Int) -> some View {
@@ -169,30 +160,22 @@ struct DiceOutcomeHistogramChartView: View {
     let actualPct = totalRolls > 0 ? Double(timesRolled) / Double(totalRolls) * 100 : 0
     let expectedPct = Double(Self.outcomesForTotal(diceTotal)) / 36.0 * 100
 
-    return VStack(alignment: .leading, spacing: 4) {
-      Text("Total \(diceTotal)")
-        .font(.caption2)
-        .foregroundStyle(Color.white)
-      Text("Times rolled: \(timesRolled)")
-        .font(.caption2)
-        .foregroundStyle(Color(HardwayColors.yellow))
-      Text(String(format: "Session: %.1f%%", actualPct))
-        .font(.caption2)
-        .foregroundStyle(Color(HardwayColors.label))
-      Text(String(format: "Expected: %.1f%%", expectedPct))
-        .font(.caption2)
-        .foregroundStyle(Color.white.opacity(0.85))
+    return VStack(alignment: .leading, spacing: 6) {
+      Text("Total \(diceTotal) · \(timesRolled) rolls")
+        .font(.subheadline.weight(.semibold))
+      Text(String(format: "Session: %.1f%% · Expected: %.1f%%", actualPct, expectedPct))
+        .font(.subheadline.monospacedDigit())
     }
   }
 
   private func barForeground(for total: Int) -> Color {
     guard let sel = selectedDiceTotal else {
-      return Color(HardwayColors.betGray)
+      return Color(uiColor: .systemBlue)
     }
     if sel == total {
-      return Color(HardwayColors.yellow)
+      return Color(uiColor: .systemBlue)
     }
-    return Color(HardwayColors.betGray).opacity(ChartScrub.dimmedBarOpacity)
+    return Color(uiColor: .systemBlue).opacity(ChartScrub.dimmedBarOpacity)
   }
 
   private func diceTotalFromChart(proxy: ChartProxy, xPosition: CGFloat) -> Int? {

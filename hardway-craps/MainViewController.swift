@@ -34,14 +34,15 @@ class MainViewController: UIViewController {
 
   private lazy var tabBar = GameCategoryTabBar(titles: gamePages.map(\.title))
   private let pagingScrollView = HorizontalPagingScrollView()
-  private let pagesContainer = UIView()
+  private let pagesContainer = UIStackView()
 
   private var pageTableViews: [UITableView] = []
   private var pageSessions: [[GameSession]] = []
   private var pageEmptyStateViews: [GameSessionEmptyStateView] = []
   private var pageCtaContainers: [UIView] = []
   private var pageBlurViews: [UIVisualEffectView] = []
-  private var tabBarBlurView: UIVisualEffectView?
+  private var lastVerticalOffsets: [Int: CGFloat] = [:]
+  private var lastPagerWidth: CGFloat = 0
 
   private var isUpdatingFromScroll = false
   private var hasSetInitialInsets = false
@@ -52,14 +53,14 @@ class MainViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .black
+    view.backgroundColor = HardwayColors.canvas
     title = "Game Sessions"
 
     pageSessions = gamePages.map { _ in [] }
 
     setupNavigationBar()
     setupPagingScrollView()
-    setupTabBarWithBlur()
+    setupTabBar()
     setupPages()
     loadSessions()
   }
@@ -73,31 +74,40 @@ class MainViewController: UIViewController {
     super.viewDidLayoutSubviews()
     let width = pagingScrollView.bounds.width
     guard width > 0 else { return }
-    pagingScrollView.contentSize = CGSize(
-      width: width * CGFloat(gamePages.count),
-      height: pagingScrollView.bounds.height
-    )
-    for (i, _) in gamePages.enumerated() {
-      let pageView = pagesContainer.subviews[i]
-      pageView.frame = CGRect(
-        x: width * CGFloat(i),
-        y: 0,
-        width: width,
-        height: pagingScrollView.bounds.height
-      )
+    let progress = lastPagerWidth > 0
+      ? pagingScrollView.contentOffset.x / lastPagerWidth : CGFloat(tabBar.selectedIndex)
+    let widthChanged = width != lastPagerWidth
+    lastPagerWidth = width
+    if widthChanged {
+      pagingScrollView.contentOffset.x = progress * width
+      tabBar.setPageProgress(progress, animated: false)
     }
     updateTableViewInsets()
+    updateActiveScrollEdge()
   }
 
   // MARK: - Navigation Bar
 
   private func setupNavigationBar() {
+    // The app-wide opaque appearance is useful on gameplay screens. This host
+    // overlays full-bleed content, so its navigation chrome must be transparent.
+    let appearance = UINavigationBarAppearance()
+    appearance.configureWithTransparentBackground()
+    appearance.shadowColor = .clear
+    appearance.titleTextAttributes = [.foregroundColor: HardwayColors.primaryText]
+    navigationItem.standardAppearance = appearance
+    navigationItem.scrollEdgeAppearance = appearance
+    navigationItem.compactAppearance = appearance
+    navigationItem.compactScrollEdgeAppearance = appearance
+    navigationItem.largeTitleDisplayMode = .never
+
     let settingsButton = UIBarButtonItem(
       image: UIImage(systemName: "gearshape"),
       style: .plain,
       target: self,
       action: #selector(showSettings)
     )
+    settingsButton.accessibilityIdentifier = "appSettings"
     navigationItem.rightBarButtonItem = settingsButton
   }
 
@@ -109,58 +119,54 @@ class MainViewController: UIViewController {
 
   // MARK: - Tab Bar
 
-  private func setupTabBarWithBlur() {
-    tabBarBlurView = UIVisualEffectView()
-    if let maskImage = UIImage(named: "testBG3"),
-      let flipped = flipImageVertically(maskImage)
-    {
-      tabBarBlurView?.effect = UIBlurEffect.variableBlurEffect(radius: 16, maskImage: flipped)
-    }
-    tabBarBlurView?.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(tabBarBlurView!)
-
+  private func setupTabBar() {
     tabBar.delegate = self
     view.addSubview(tabBar)
-
+    view.bringSubviewToFront(tabBar)
     NSLayoutConstraint.activate([
-      tabBarBlurView!.topAnchor.constraint(equalTo: view.topAnchor),
-      tabBarBlurView!.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      tabBarBlurView!.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      tabBarBlurView!.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
-
       tabBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       tabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
   }
 
-  private func flipImageVertically(_ image: UIImage) -> UIImage? {
-    guard let cgImage = image.cgImage else { return nil }
-    return UIImage(cgImage: cgImage, scale: image.scale, orientation: .downMirrored)
+  private func updateActiveScrollEdge() {
+    let width = pagingScrollView.bounds.width
+    guard width > 0, !pageTableViews.isEmpty else { return }
+    let index = max(0, min(Int((pagingScrollView.contentOffset.x / width).rounded()), pageTableViews.count - 1))
+    tabBar.setScrollEdgeScrollView(pageTableViews[index])
   }
 
   // MARK: - Paging Scroll View
 
   private func setupPagingScrollView() {
     pagingScrollView.translatesAutoresizingMaskIntoConstraints = false
+    pagingScrollView.delaysContentTouches = false
     pagingScrollView.delegate = self
     pagingScrollView.backgroundColor = .clear
+    if #available(iOS 26.0, *) {
+      pagingScrollView.topEdgeEffect.style = .soft
+      pagingScrollView.topEdgeEffect.isHidden = false
+    }
     view.addSubview(pagingScrollView)
 
+    pagesContainer.axis = .horizontal
+    pagesContainer.alignment = .fill
+    pagesContainer.spacing = 0
     pagesContainer.translatesAutoresizingMaskIntoConstraints = false
     pagingScrollView.addSubview(pagesContainer)
 
     NSLayoutConstraint.activate([
-      pagingScrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      pagingScrollView.topAnchor.constraint(equalTo: view.topAnchor),
       pagingScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       pagingScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       pagingScrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-      pagesContainer.topAnchor.constraint(equalTo: pagingScrollView.topAnchor),
-      pagesContainer.leadingAnchor.constraint(equalTo: pagingScrollView.leadingAnchor),
-      pagesContainer.heightAnchor.constraint(equalTo: pagingScrollView.heightAnchor),
-      pagesContainer.widthAnchor.constraint(
-        equalTo: pagingScrollView.widthAnchor, multiplier: CGFloat(gamePages.count)),
+      pagesContainer.topAnchor.constraint(equalTo: pagingScrollView.contentLayoutGuide.topAnchor),
+      pagesContainer.leadingAnchor.constraint(equalTo: pagingScrollView.contentLayoutGuide.leadingAnchor),
+      pagesContainer.trailingAnchor.constraint(equalTo: pagingScrollView.contentLayoutGuide.trailingAnchor),
+      pagesContainer.bottomAnchor.constraint(equalTo: pagingScrollView.contentLayoutGuide.bottomAnchor),
+      pagesContainer.heightAnchor.constraint(equalTo: pagingScrollView.frameLayoutGuide.heightAnchor),
     ])
   }
 
@@ -170,7 +176,9 @@ class MainViewController: UIViewController {
     for (index, page) in gamePages.enumerated() {
       let pageView = UIView()
       pageView.backgroundColor = .clear
-      pagesContainer.addSubview(pageView)
+      pageView.translatesAutoresizingMaskIntoConstraints = false
+      pagesContainer.addArrangedSubview(pageView)
+      pageView.widthAnchor.constraint(equalTo: pagingScrollView.frameLayoutGuide.widthAnchor).isActive = true
 
       let tableView = createTableView(tag: index)
       pageView.addSubview(tableView)
@@ -202,10 +210,18 @@ class MainViewController: UIViewController {
   private func createTableView(tag: Int) -> UITableView {
     let tv = UITableView(frame: .zero, style: .plain)
     tv.translatesAutoresizingMaskIntoConstraints = false
-    tv.backgroundColor = .black
-    tv.separatorColor = .darkGray
+    tv.backgroundColor = HardwayColors.canvas
+    tv.separatorColor = UIColor { traits in
+      traits.userInterfaceStyle == .light ? UIColor.black.withAlphaComponent(0.08) : .darkGray
+    }
+    tv.delaysContentTouches = false
     tv.delegate = self
     tv.dataSource = self
+    tv.contentInsetAdjustmentBehavior = .never
+    if #available(iOS 26.0, *) {
+      tv.topEdgeEffect.style = .soft
+      tv.topEdgeEffect.isHidden = false
+    }
     tv.tag = tag
     tv.register(SessionTableViewCell.self, forCellReuseIdentifier: "SessionCell")
     return tv
@@ -280,6 +296,7 @@ class MainViewController: UIViewController {
     switch page.type {
     case .blackjack:
       let soloButton = NNPrimaryLabeledButton(title: "Solo")
+      soloButton.accessibilityIdentifier = "newGame.blackjack"
       soloButton.addTarget(self, action: #selector(blackjackSoloTapped), for: .touchUpInside)
 
       let multiButton = NNPrimaryLabeledButton(title: "Multiplayer")
@@ -298,18 +315,21 @@ class MainViewController: UIViewController {
 
     case .baccarat:
       let newGameButton = NNPrimaryLabeledButton(title: "New Game")
+      newGameButton.accessibilityIdentifier = "newGame.\(page.title.lowercased())"
       newGameButton.addTarget(self, action: #selector(baccaratNewGameTapped), for: .touchUpInside)
       stack.addArrangedSubview(newGameButton)
       newGameButton.heightAnchor.constraint(equalToConstant: 55).isActive = true
 
     case .craps:
       let newGameButton = NNPrimaryLabeledButton(title: "New Game")
+      newGameButton.accessibilityIdentifier = "newGame.\(page.title.lowercased())"
       newGameButton.addTarget(self, action: #selector(crapsNewGameTapped), for: .touchUpInside)
       stack.addArrangedSubview(newGameButton)
       newGameButton.heightAnchor.constraint(equalToConstant: 55).isActive = true
 
     case .craplessCraps:
       let newGameButton = NNPrimaryLabeledButton(title: "New Game")
+      newGameButton.accessibilityIdentifier = "newGame.\(page.title.lowercased())"
       newGameButton.addTarget(
         self, action: #selector(craplessCrapsNewGameTapped), for: .touchUpInside)
       stack.addArrangedSubview(newGameButton)
@@ -336,17 +356,21 @@ class MainViewController: UIViewController {
   }
 
   private func updateTableViewInsets() {
-    let tabBarHeight = tabBar.bounds.height
+    let tabBarHeight = view.safeAreaInsets.top + GameCategoryTabBar.layoutHeight
     for (i, container) in pageCtaContainers.enumerated() {
       container.layoutIfNeeded()
       let ctaHeight = container.bounds.height
       guard ctaHeight > 0 else { continue }
+      let tableView = pageTableViews[i]
+      let wasAtTop = tableView.contentOffset.y <= -tableView.contentInset.top + 1
       pageTableViews[i].contentInset = UIEdgeInsets(
         top: tabBarHeight,
         left: 0,
         bottom: ctaHeight + 20,
         right: 0
       )
+      if wasAtTop { tableView.contentOffset.y = -tabBarHeight }
+      lastVerticalOffsets[i] = tableView.contentOffset.y
       pageTableViews[i].verticalScrollIndicatorInsets = UIEdgeInsets(
         top: tabBarHeight,
         left: 0,
@@ -426,9 +450,13 @@ class MainViewController: UIViewController {
 
 extension MainViewController: GameCategoryTabBarDelegate {
   func tabBar(_ tabBar: GameCategoryTabBar, didSelectTabAt index: Int) {
+    tabBar.setShowsInactiveTabs(true)
     let offsetX = pagingScrollView.bounds.width * CGFloat(index)
     isUpdatingFromScroll = true
-    pagingScrollView.setContentOffset(CGPoint(x: offsetX, y: 0), animated: true)
+    let changed = abs(pagingScrollView.contentOffset.x - offsetX) > 0.5
+    pagingScrollView.setContentOffset(CGPoint(x: offsetX, y: 0), animated: changed)
+    if !changed { isUpdatingFromScroll = false }
+    updateActiveScrollEdge()
   }
 
   func tabBar(_ tabBar: GameCategoryTabBar, didScrollToPageProgress progress: CGFloat) {
@@ -437,6 +465,8 @@ extension MainViewController: GameCategoryTabBarDelegate {
     let offsetX = progress * width
     isUpdatingFromScroll = true
     pagingScrollView.contentOffset.x = offsetX
+    isUpdatingFromScroll = false
+    updateActiveScrollEdge()
   }
 
   func tabBarDidEndScrolling(_ tabBar: GameCategoryTabBar) {
@@ -449,7 +479,26 @@ extension MainViewController: GameCategoryTabBarDelegate {
 
 extension MainViewController: UIScrollViewDelegate {
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    guard scrollView === pagingScrollView else { return }
+    guard scrollView === pagingScrollView else {
+      guard let table = scrollView as? UITableView,
+        pageTableViews.indices.contains(table.tag),
+        pageTableViews[table.tag] === table else { return }
+      let previous = lastVerticalOffsets[table.tag] ?? table.contentOffset.y
+      lastVerticalOffsets[table.tag] = table.contentOffset.y
+      let width = pagingScrollView.bounds.width
+      guard width > 0, Int((pagingScrollView.contentOffset.x / width).rounded()) == table.tag,
+        table.isDragging || table.isDecelerating else { return }
+      let distanceFromTop = table.contentOffset.y + table.adjustedContentInset.top
+      let distanceFromBottom = table.contentSize.height + table.adjustedContentInset.bottom
+        - table.bounds.height - table.contentOffset.y
+      if distanceFromTop <= 12 || (table.contentOffset.y < previous && distanceFromBottom > 48) {
+        tabBar.setShowsInactiveTabs(true)
+      } else if table.contentOffset.y > previous {
+        tabBar.setShowsInactiveTabs(false)
+      }
+      return
+    }
+    updateActiveScrollEdge()
     let width = scrollView.bounds.width
     guard width > 0 else { return }
     let progress = scrollView.contentOffset.x / width
@@ -461,6 +510,13 @@ extension MainViewController: UIScrollViewDelegate {
         HapticsHelper.superLightHaptic()
       }
       tabBar.setPageProgress(progress, animated: false)
+    }
+  }
+
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    if scrollView === pagingScrollView {
+      isUpdatingFromScroll = false
+      tabBar.setShowsInactiveTabs(true)
     }
   }
 
@@ -603,20 +659,20 @@ class SessionTableViewCell: UITableViewCell {
   }
 
   private func setupCell() {
-    backgroundColor = .black
-    contentView.backgroundColor = .black
+    backgroundColor = HardwayColors.canvas
+    contentView.backgroundColor = HardwayColors.canvas
     selectionStyle = .none
 
     gameTypeLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-    gameTypeLabel.textColor = HardwayColors.yellow
+    gameTypeLabel.textColor = HardwayColors.accent
     gameTypeLabel.numberOfLines = 1
 
     dateLabel.font = .systemFont(ofSize: 12, weight: .regular)
-    dateLabel.textColor = .lightGray
+    dateLabel.textColor = HardwayColors.label
     dateLabel.numberOfLines = 1
 
     durationLabel.font = .systemFont(ofSize: 16, weight: .medium)
-    durationLabel.textColor = .white
+    durationLabel.textColor = HardwayColors.primaryText
     durationLabel.numberOfLines = 1
 
     resultLabel.font = .systemFont(ofSize: 16, weight: .medium)
@@ -687,14 +743,14 @@ class SessionTableViewCell: UITableViewCell {
     } else if net < 0 {
       resultLabel.textColor = .systemRed
     } else {
-      resultLabel.textColor = .white
+      resultLabel.textColor = HardwayColors.primaryText
     }
     resultLabel.backgroundColor = .clear
 
     if session.totalATMAmount > 0 {
       let sign = net >= 0 ? "+" : "-"
       netResultLabel.text = "Net: \(sign)$\(abs(net))"
-      netResultLabel.textColor = net > 0 ? .systemGreen : net < 0 ? .systemRed : .white
+      netResultLabel.textColor = net > 0 ? .systemGreen : net < 0 ? .systemRed : HardwayColors.primaryText
       netResultLabel.isHidden = false
     } else {
       netResultLabel.text = nil

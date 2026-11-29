@@ -10,6 +10,7 @@ import UIKit
 class BaseSettingsViewController: UITableViewController {
     
     // Common callbacks
+    var onAppearanceChanged: (() -> Void)?
     var onSettingsChanged: (() -> Void)?
     var onShowGameDetails: (() -> Void)?
     var onHitATM: ((Int) -> Void)?
@@ -36,9 +37,11 @@ class BaseSettingsViewController: UITableViewController {
             target: self,
             action: #selector(dismissSettings)
         )
+        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "closeSettings"
     }
     
     func setupTableView() {
+        tableView.backgroundColor = HardwayColors.canvas
         tableView.separatorColor = HardwayColors.surfaceGray
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
         tableView.rowHeight = UITableView.automaticDimension
@@ -49,6 +52,14 @@ class BaseSettingsViewController: UITableViewController {
         dismiss(animated: true)
     }
     
+    func configureAppearanceCell(_ cell: UITableViewCell) {
+        let label = createStandardLabel(text: "Appearance")
+        let button = GameAppearance.makeMenuButton { [weak self] in
+            self?.onAppearanceChanged?()
+        }
+        layoutLabelAndButton(label: label, button: button, in: cell)
+    }
+
     // MARK: - Table View Delegate
     
     override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
@@ -60,7 +71,7 @@ class BaseSettingsViewController: UITableViewController {
     
     // MARK: - Helper Methods
     
-    func createStandardLabel(text: String, color: UIColor = .white) -> UILabel {
+    func createStandardLabel(text: String, color: UIColor = HardwayColors.primaryText) -> UILabel {
         let label = UILabel()
         label.text = text
         label.textColor = color
@@ -72,7 +83,7 @@ class BaseSettingsViewController: UITableViewController {
     func createSecondaryLabel(text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.textColor = .white.withAlphaComponent(0.6)
+        label.textColor = HardwayColors.label
         label.font = .systemFont(ofSize: 13)
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
@@ -161,7 +172,7 @@ class BaseSettingsViewController: UITableViewController {
         let label = createStandardLabel(text: "Hit the ATM")
 
         let iconView = UIImageView(image: UIImage(systemName: "creditcard"))
-        iconView.tintColor = HardwayColors.yellow
+        iconView.tintColor = HardwayColors.accent
         iconView.contentMode = .scaleAspectFit
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -190,8 +201,8 @@ class BaseSettingsViewController: UITableViewController {
     }
 
     func configureActionCell(_ cell: UITableViewCell, title: String, icon: String, isDestructive: Bool = false, onTap: @escaping () -> Void) {
-        let labelColor: UIColor = isDestructive ? .systemRed : .white
-        let iconColor: UIColor = isDestructive ? .systemRed : HardwayColors.yellow
+        let labelColor: UIColor = isDestructive ? .systemRed : HardwayColors.primaryText
+        let iconColor: UIColor = isDestructive ? .systemRed : HardwayColors.accent
         
         let label = createStandardLabel(text: title, color: labelColor)
         

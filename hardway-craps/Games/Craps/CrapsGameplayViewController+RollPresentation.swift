@@ -12,6 +12,20 @@ extension CrapsGameplayViewController {
         let delay: TimeInterval
     }
 
+    func showDiceOutcome(die1: Int, die2: Int, total: Int, event: GameEvent) {
+        let call: String
+        switch total {
+        case 2: call = "Aces!"
+        case 3: call = "Ace-Deuce!"
+        case 7 where event == .sevenOut: call = "Seven Out!"
+        case 11: call = Bool.random() ? "Yo-leven!" : "Yo!"
+        case 12: call = Bool.random() ? "Boxcars!" : "Midnight!"
+        case _ where die1 == die2: call = "Hard \(total)!"
+        default: return
+        }
+        flipDiceContainer.showRollCallout(call)
+    }
+
     func presentRollResults(
         event: GameEvent,
         allWinMessages: [String],

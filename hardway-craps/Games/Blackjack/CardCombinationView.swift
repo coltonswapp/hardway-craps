@@ -32,7 +32,7 @@ final class CardCombinationView: UIView {
 
         // Setup odds label
         oddsLabel.font = .systemFont(ofSize: 10, weight: .medium)
-        oddsLabel.textColor = .white.withAlphaComponent(0.5)
+        oddsLabel.textColor = HardwayColors.primaryText.withAlphaComponent(0.5)
         oddsLabel.textAlignment = .center
         oddsLabel.translatesAutoresizingMaskIntoConstraints = false
 

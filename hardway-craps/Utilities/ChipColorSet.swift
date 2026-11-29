@@ -15,12 +15,35 @@ struct ChipColorSet {
     let ring2Color: UIColor
     let textColor: UIColor
     
+    var adaptsToAppearance = true
+
+    /// Light palette tuned with the chip preview's shared HSV controls.
+    var lightVariant: ChipColorSet {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        backgroundColor.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        return ChipColorSet(
+            name: name,
+            backgroundColor: UIColor(hue: hue, saturation: saturation, brightness: 0.69, alpha: 1),
+            ring1Color: UIColor(hue: hue, saturation: saturation * 0.49, brightness: 0.93, alpha: 1),
+            ring2Color: UIColor(hue: hue, saturation: saturation * 0.93, brightness: 0.77, alpha: 1),
+            textColor: UIColor(hue: hue, saturation: saturation * 0.69, brightness: 1, alpha: 1),
+            adaptsToAppearance: false
+        )
+    }
+
     /// Applies this color set to a ProgrammaticChipView
     func apply(to chipView: ProgrammaticChipView) {
-        chipView.chipBackgroundColor = backgroundColor
-        chipView.ring1Color = ring1Color
-        chipView.ring2Color = ring2Color
-        chipView.textColor = textColor
+        let light = lightVariant
+        func adaptive(_ dark: UIColor, _ light: UIColor) -> UIColor {
+            guard adaptsToAppearance else { return dark }
+            return UIColor { traits in traits.userInterfaceStyle == .light ? light : dark }
+        }
+        chipView.chipBackgroundColor = adaptive(backgroundColor, light.backgroundColor)
+        chipView.ring1Color = adaptive(ring1Color, light.ring1Color)
+        chipView.ring2Color = adaptive(ring2Color, light.ring2Color)
+        chipView.textColor = adaptive(textColor, light.textColor)
     }
 }
 

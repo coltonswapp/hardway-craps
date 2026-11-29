@@ -24,7 +24,7 @@ class FlipDiceContainer: UIControl {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 18, weight: .bold)
-        label.textColor = .white
+        label.textColor = HardwayColors.primaryText
         label.text = ""
         label.isUserInteractionEnabled = false // Allow touches to pass through to parent control
         return label
@@ -35,13 +35,14 @@ class FlipDiceContainer: UIControl {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 16, weight: .bold)
-        label.textColor = .white
+        label.textColor = HardwayColors.primaryText
         label.text = "Tap to Roll"
         label.isUserInteractionEnabled = false // Allow touches to pass through to parent control
         return label
     }()
 
     private var diceScene: FlipDiceScene!
+    private var verticalConstraints: [NSLayoutConstraint] = []
     /// Whether `enableRolling` is active (tap-to-roll shimmer); exposed for autoplay gating.
     private(set) var isRollingEnabled: Bool = false
     var isRolling: Bool = false
@@ -79,23 +80,49 @@ class FlipDiceContainer: UIControl {
         addSubview(resultLabel)
         addSubview(tapToRollLabel)
 
-        NSLayoutConstraint.activate([
-
+        verticalConstraints = [
             sceneView.topAnchor.constraint(equalTo: topAnchor),
+            sceneView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            resultLabel.centerYAnchor.constraint(equalTo: topAnchor),
+            tapToRollLabel.centerYAnchor.constraint(equalTo: bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(verticalConstraints + [
             sceneView.leadingAnchor.constraint(equalTo: leadingAnchor),
             sceneView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            sceneView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            // Result label at the top
             resultLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            resultLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: 0),
-            
-            // Tap to roll label at the bottom
             tapToRollLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            tapToRollLabel.centerYAnchor.constraint(equalTo: bottomAnchor, constant: 0)
         ])
 
         setupScene()
+        diceScene.applyAppearance(traitCollection)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (control: FlipDiceContainer, _: UITraitCollection) in
+            control.diceScene.applyAppearance(control.traitCollection)
+        }
+    }
+
+    func alignWithChipStack(bankroll: UIView, chips: ChipSelector) {
+        NSLayoutConstraint.deactivate(verticalConstraints)
+        verticalConstraints = [
+            resultLabel.centerYAnchor.constraint(equalTo: bankroll.centerYAnchor),
+            sceneView.centerYAnchor.constraint(equalTo: chips.chipRowCenterYAnchor),
+            sceneView.heightAnchor.constraint(equalTo: chips.heightAnchor),
+            tapToRollLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ]
+        tapToRollLabel.font = .systemFont(ofSize: 13, weight: .bold)
+        NSLayoutConstraint.activate(verticalConstraints)
+    }
+
+    var preferredDieSize: CGFloat? {
+        didSet {
+            if oldValue != preferredDieSize { setNeedsLayout() }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let preferredDieSize {
+            diceScene.fitDice(side: preferredDieSize, in: sceneView.bounds.size)
+        }
     }
 
     private func setupScene() {
@@ -237,6 +264,14 @@ class FlipDiceContainer: UIControl {
         }
     }
     
+    func showRollCallout(_ text: String) {
+        FloatingCallout.show(
+            text,
+            in: self,
+            at: CGPoint(x: resultLabel.center.x, y: resultLabel.center.y - 22)
+        )
+    }
+
     func enableRolling() {
         guard !isRolling else { return }
         isRollingEnabled = true
@@ -244,7 +279,7 @@ class FlipDiceContainer: UIControl {
         let animator1 = UIViewPropertyAnimator(duration: 0.3, controlPoint1: CGPoint(x: 0.85, y: 0), controlPoint2: CGPoint(x: 0.24, y: 1.23), animations: { [weak self] in
             guard self != nil else { return }
             
-            self?.tapToRollLabel.textColor = HardwayColors.betGray
+            self?.tapToRollLabel.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.betGray)
             self?.tapToRollLabel.alpha = 1.0
             self?.tapToRollLabel.transform = .identity
         })

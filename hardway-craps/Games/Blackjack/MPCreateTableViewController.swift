@@ -163,7 +163,7 @@ final class MPCreateTableViewController: UIViewController {
 
         let titleLabel = makeLabel(sideBetType.displayName)
         let checkmarkView = UIImageView(image: UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"))
-        checkmarkView.tintColor = isSelected ? HardwayColors.yellow : .white.withAlphaComponent(0.3)
+        checkmarkView.tintColor = isSelected ? HardwayColors.accent : HardwayColors.primaryText.withAlphaComponent(0.3)
         checkmarkView.contentMode = .scaleAspectFit
         checkmarkView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -237,7 +237,7 @@ final class MPCreateTableViewController: UIViewController {
     private func makeLabel(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.textColor = .white
+        label.textColor = HardwayColors.primaryText
         label.font = .systemFont(ofSize: 17)
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
@@ -246,7 +246,7 @@ final class MPCreateTableViewController: UIViewController {
     private func makeSecondaryLabel(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.textColor = .white.withAlphaComponent(0.6)
+        label.textColor = HardwayColors.primaryText.withAlphaComponent(0.6)
         label.font = .systemFont(ofSize: 13)
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
@@ -382,7 +382,7 @@ extension MPCreateTableViewController: UITableViewDataSource, UITableViewDelegat
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none
         cell.accessoryView = nil

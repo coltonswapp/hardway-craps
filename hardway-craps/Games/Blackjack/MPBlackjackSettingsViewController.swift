@@ -190,7 +190,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none
         cell.contentView.subviews.forEach { $0.removeFromSuperview() }
@@ -301,7 +301,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
 
         let copyButton = UIButton(type: .system)
         copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
-        copyButton.tintColor = HardwayColors.yellow
+        copyButton.tintColor = HardwayColors.accent
         copyButton.translatesAutoresizingMaskIntoConstraints = false
         copyButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -331,13 +331,13 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
 
         let codeLabel = UILabel()
         codeLabel.text = tableCode
-        codeLabel.textColor = .white
+        codeLabel.textColor = HardwayColors.primaryText
         codeLabel.font = .monospacedSystemFont(ofSize: 17, weight: .regular)
         codeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let copyButton = UIButton(type: .system)
         copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
-        copyButton.tintColor = HardwayColors.yellow
+        copyButton.tintColor = HardwayColors.accent
         copyButton.translatesAutoresizingMaskIntoConstraints = false
         copyButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -373,7 +373,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
         button.tintColor = .systemGreen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak button] in
             button?.setImage(original, for: .normal)
-            button?.tintColor = HardwayColors.yellow
+            button?.tintColor = HardwayColors.accent
         }
     }
     
@@ -427,7 +427,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
         // Add turn indicator circle if it's this player's turn
         if isCurrentTurn {
             let turnIndicator = UIView()
-            turnIndicator.backgroundColor = HardwayColors.yellow
+            turnIndicator.backgroundColor = HardwayColors.accent
             turnIndicator.layer.cornerRadius = 6
             turnIndicator.translatesAutoresizingMaskIntoConstraints = false
             cell.contentView.addSubview(turnIndicator)
@@ -442,7 +442,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
         // Add crown if host
         if isHostPlayer {
             let crownView = UIImageView(image: UIImage(systemName: "crown.fill"))
-            crownView.tintColor = HardwayColors.yellow
+            crownView.tintColor = HardwayColors.accent
             crownView.contentMode = .scaleAspectFit
             crownView.translatesAutoresizingMaskIntoConstraints = false
             cell.contentView.addSubview(crownView)
@@ -682,7 +682,7 @@ final class MPBlackjackSettingsViewController: BaseSettingsViewController {
         if !isHost { titleLabel.alpha = 0.5 }
 
         let checkmarkView = UIImageView(image: UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"))
-        checkmarkView.tintColor = isSelected ? HardwayColors.yellow : .white.withAlphaComponent(0.3)
+        checkmarkView.tintColor = isSelected ? HardwayColors.accent : HardwayColors.primaryText.withAlphaComponent(0.3)
         checkmarkView.contentMode = .scaleAspectFit
         checkmarkView.translatesAutoresizingMaskIntoConstraints = false
 

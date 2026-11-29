@@ -7,12 +7,21 @@
 
 import UIKit
 
-// MARK: - Layout Mode
-
-enum LayoutMode: Int {
-  case iPhonePortrait = 0
-  case iPadPortrait = 1
-  case iPadLandscape = 2
+enum CrapsControlOutline {
+  static func apply(to view: UIView) {
+    view.layer.borderWidth = 1
+    view.layer.borderColor = HardwayColors.controlBorder.resolvedColor(with: view.traitCollection).cgColor
+    if let control = view as? PlainControl {
+      control.usesThemeAppearance = true
+      control.refreshThemeAppearance()
+    }
+    (view as? ComeBetControl)?.refreshThemeAppearance()
+    view.registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (view: UIView, _: UITraitCollection) in
+      view.layer.borderColor = HardwayColors.controlBorder.resolvedColor(with: view.traitCollection).cgColor
+      (view as? PlainControl)?.refreshThemeAppearance()
+      (view as? ComeBetControl)?.refreshThemeAppearance()
+    }
+  }
 }
 
 // MARK: - Layout Extension
@@ -22,11 +31,31 @@ extension CrapsGameplayViewController {
   // MARK: - Layout Mode Detection
 
   var currentLayoutMode: LayoutMode {
-    guard UIDevice.current.userInterfaceIdiom == .pad else {
-      return .iPhonePortrait
+    layoutMode(for: view.bounds.size)
+  }
+
+  func layoutMode(for size: CGSize) -> LayoutMode {
+    LayoutMode.resolve(
+      size: size,
+      horizontal: traitCollection.horizontalSizeClass,
+      vertical: traitCollection.verticalSizeClass,
+      current: previousLayoutMode)
+  }
+
+  private var isApplyingLayout: Bool {
+    get { objc_getAssociatedObject(self, &AssociatedKeys.isApplyingLayout) as? Bool ?? false }
+    set {
+      objc_setAssociatedObject(
+        self, &AssociatedKeys.isApplyingLayout, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
-    let isLandscape = view.bounds.width > view.bounds.height
-    return isLandscape ? .iPadLandscape : .iPadPortrait
+  }
+
+  /// Switch at layout breakpoints during live resizing as well as rotation.
+  func applyLayoutIfModeChanged() {
+    guard !isApplyingLayout else { return }
+    let mode = currentLayoutMode
+    guard mode != previousLayoutMode else { return }
+    applyLayout(for: mode)
   }
 
   // MARK: - Persistent Container Views (created once, reused across rotations)
@@ -61,36 +90,36 @@ extension CrapsGameplayViewController {
 
   // MARK: - Constraint Storage (cached safely since containers persist)
 
-  private var iPhoneConstraints: [NSLayoutConstraint] {
+  private var compactConstraints: [NSLayoutConstraint] {
     get {
-      objc_getAssociatedObject(self, &AssociatedKeys.iPhoneConstraints) as? [NSLayoutConstraint]
+      objc_getAssociatedObject(self, &AssociatedKeys.compactConstraints) as? [NSLayoutConstraint]
         ?? []
     }
     set {
       objc_setAssociatedObject(
-        self, &AssociatedKeys.iPhoneConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        self, &AssociatedKeys.compactConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }
 
-  private var iPadPortraitConstraints: [NSLayoutConstraint] {
+  private var regularTallConstraints: [NSLayoutConstraint] {
     get {
-      objc_getAssociatedObject(self, &AssociatedKeys.iPadPortraitConstraints)
+      objc_getAssociatedObject(self, &AssociatedKeys.regularTallConstraints)
         as? [NSLayoutConstraint] ?? []
     }
     set {
       objc_setAssociatedObject(
-        self, &AssociatedKeys.iPadPortraitConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        self, &AssociatedKeys.regularTallConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }
 
-  private var iPadLandscapeConstraints: [NSLayoutConstraint] {
+  private var regularWideConstraints: [NSLayoutConstraint] {
     get {
-      objc_getAssociatedObject(self, &AssociatedKeys.iPadLandscapeConstraints)
+      objc_getAssociatedObject(self, &AssociatedKeys.regularWideConstraints)
         as? [NSLayoutConstraint] ?? []
     }
     set {
       objc_setAssociatedObject(
-        self, &AssociatedKeys.iPadLandscapeConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        self, &AssociatedKeys.regularWideConstraints, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC
       )
     }
   }
@@ -121,26 +150,32 @@ extension CrapsGameplayViewController {
     }
   }
 
-  private var iPadContainersCreated: Bool {
-    get { objc_getAssociatedObject(self, &AssociatedKeys.iPadContainersCreated) as? Bool ?? false }
+  private var splitContainersCreated: Bool {
+    get { objc_getAssociatedObject(self, &AssociatedKeys.splitContainersCreated) as? Bool ?? false }
     set {
       objc_setAssociatedObject(
-        self, &AssociatedKeys.iPadContainersCreated, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        self, &AssociatedKeys.splitContainersCreated, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }
 
-  // MARK: - One-time iPad Container Setup
+  // MARK: - One-time Split Container Setup
 
-  /// Creates all persistent container views for iPad layouts. Called once.
-  private func ensureIPadContainersExist() {
-    guard !iPadContainersCreated else { return }
-    iPadContainersCreated = true
+  /// Creates persistent left/right containers for regular-wide layout. Called once.
+  private func ensureSplitContainersExist() {
+    guard !splitContainersCreated else { return }
+    splitContainersCreated = true
 
-    // Add containers to the main view (they'll be hidden/shown via isHidden)
     view.addSubview(landscapeLeftContainer)
     view.addSubview(landscapeRightContainer)
 
-    // Start all hidden
+    let divider = GameTableDivider(darkColor: .separator, axis: .vertical)
+    landscapeRightContainer.addSubview(divider)
+    NSLayoutConstraint.activate([
+      divider.leadingAnchor.constraint(equalTo: landscapeRightContainer.leadingAnchor),
+      divider.topAnchor.constraint(equalTo: landscapeRightContainer.topAnchor),
+      divider.bottomAnchor.constraint(equalTo: landscapeRightContainer.bottomAnchor),
+    ])
+
     landscapeLeftContainer.isHidden = true
     landscapeRightContainer.isHidden = true
   }
@@ -148,55 +183,65 @@ extension CrapsGameplayViewController {
   // MARK: - Apply Layout
 
   func applyLayout(for mode: LayoutMode) {
-    // Ensure containers exist (no-op after first call)
-    if UIDevice.current.userInterfaceIdiom == .pad {
-      ensureIPadContainersExist()
-    }
+    guard !isApplyingLayout else { return }
+    isApplyingLayout = true
+    defer { isApplyingLayout = false }
+
+    ensureSplitContainersExist()
 
     // Deactivate current constraints
     NSLayoutConstraint.deactivate(currentActiveConstraints)
     currentActiveConstraints = []
 
     // Show/hide containers based on mode BEFORE reparenting and constraining
-    // This ensures they're in the correct state when constraints are activated
-    if UIDevice.current.userInterfaceIdiom == .pad {
-      landscapeLeftContainer.isHidden = (mode != .iPadLandscape)
-      landscapeRightContainer.isHidden = (mode != .iPadLandscape)
+    landscapeLeftContainer.isHidden = (mode != .regularWide && mode != .compactWide)
+    landscapeRightContainer.isHidden = (mode != .regularWide && mode != .compactWide)
+
+    if mode == .compactWide {
+      view.traitOverrides.layoutWidthClass = .compact
+    } else {
+      view.traitOverrides.remove(LayoutWidthClassTrait.self)
     }
+
+    chipSelector.maximumChipSize = mode == .compactWide ? 44 : nil
+
+    prepareGameControls(for: mode, sidebar: landscapeRightContainer)
 
     // Move controls to correct parents for the new mode
     reparentControls(for: mode)
 
     // Configure scroll view direction and page control visibility
     configureScrollViewForMode(mode)
-    // Page control hidden only in iPad portrait (no scrolling there)
 
-    // Build constraints — iPhone can be cached since it's stable;
-    // iPad constraints are rebuilt each time because rebuildBetViews
+    // Build constraints — compact can be cached since it's stable;
+    // regular constraints are rebuilt each time because rebuildBetViews
     // dynamically restructures the view hierarchy.
     var newConstraints: [NSLayoutConstraint] = []
 
     switch mode {
-    case .iPhonePortrait:
-      if iPhoneConstraints.isEmpty {
-        iPhoneConstraints = buildIPhoneConstraints()
+    case .compact:
+      if compactConstraints.isEmpty {
+        compactConstraints = buildCompactConstraints()
       }
-      newConstraints = iPhoneConstraints
+      newConstraints = compactConstraints
 
-    case .iPadPortrait:
-      iPadPortraitConstraints = buildIPadPortraitConstraints()
-      newConstraints = iPadPortraitConstraints
+    case .regularTall:
+      regularTallConstraints = buildRegularTallConstraints()
+      newConstraints = regularTallConstraints
 
-    case .iPadLandscape:
-      iPadLandscapeConstraints = buildIPadLandscapeConstraints()
-      newConstraints = iPadLandscapeConstraints
+    case .compactWide:
+      newConstraints = buildPhoneLandscapeConstraints()
+
+    case .regularWide:
+      regularWideConstraints = buildRegularWideConstraints()
+      newConstraints = regularWideConstraints
     }
 
     // Update control heights & spacing inside gameContainerView for this mode
     updateGameContainerHeights(for: mode)
 
-    // Tighter spacing between balance and chip selector on iPad landscape (less vertical room)
-    let balanceChipSpacing: CGFloat = (mode == .iPadLandscape) ? 2 : 4
+    // Tighter spacing between balance and chip selector on regular-wide (less vertical room)
+    let balanceChipSpacing: CGFloat = (mode == .regularWide || mode == .compactWide) ? 2 : 4
     bottomBar.setBalanceChipSpacing(balanceChipSpacing)
 
     print("🎯 applyLayout(\(mode)): Activating \(newConstraints.count) constraints")
@@ -206,37 +251,16 @@ extension CrapsGameplayViewController {
     // Adjust z-order for the layout mode
     updateZOrder(for: mode)
 
-    // Force layout update to ensure frames are calculated
-    view.setNeedsLayout()
-    view.layoutIfNeeded()
-
-    // Only rebuild bet views if layout mode actually changed
+    // Record the mode before layoutIfNeeded so a re-entrant viewDidLayoutSubviews
+    // does not start a second applyLayout (that crashes constraint activation).
     let layoutModeChanged = previousLayoutMode != mode
+    previousLayoutMode = mode
+    view.traitOverrides[CompactBetLabelsTrait.self] = (mode == .compact || mode == .compactWide)
+
     if layoutModeChanged {
       rebuildBetViews(for: mode)
-      previousLayoutMode = mode
     }
 
-    // Control widths are now handled internally by gameContainerView
-
-    // DEBUG: Print constraint info after activation
-    if mode == .iPadLandscape {
-      print("🎯 LANDSCAPE DEBUG:")
-      print("  topBar frame: \(topStackView.frame)")
-      print("  topBar bounds: \(topStackView.bounds)")
-      print("  landscapeLeftContainer frame: \(landscapeLeftContainer.frame)")
-      print("  landscapeLeftContainer bounds: \(landscapeLeftContainer.bounds)")
-      print("  landscapeLeftContainer.isHidden: \(landscapeLeftContainer.isHidden)")
-      print("  gameContainerView frame: \(gameContainerView.frame)")
-      print("  gameContainerView bounds: \(gameContainerView.bounds)")
-      print("  gameContainerView superview: \(String(describing: gameContainerView.superview))")
-      print("  bottomBar frame: \(bottomStackView.frame)")
-      print("  view.bounds: \(view.bounds)")
-    }
-    if let gameContainer = gameContainerView {
-      print("🎯 After applyLayout - gameContainerView frame: \(gameContainer.frame)")
-      print("🎯 After applyLayout - pointStack frame: \(pointStack.frame)")
-    }
   }
 
   // MARK: - Z-Order Management
@@ -244,13 +268,13 @@ extension CrapsGameplayViewController {
   /// Adjusts the z-order of views based on layout mode to prevent blocking interactions
   private func updateZOrder(for mode: LayoutMode) {
     switch mode {
-    case .iPhonePortrait, .iPadPortrait:
+    case .compact, .regularTall:
       // Default z-order: dice at back, bottomStack in middle, topStack on top
       view.bringSubviewToFront(flipDiceContainer)
       view.bringSubviewToFront(bottomStackView)
       view.bringSubviewToFront(topStackView)
 
-    case .iPadLandscape:
+    case .regularWide, .compactWide:
       // Landscape z-order: dice should be on top of bottomStack to prevent blocking
       view.bringSubviewToFront(bottomStackView)
       view.bringSubviewToFront(flipDiceContainer)
@@ -264,17 +288,15 @@ extension CrapsGameplayViewController {
   /// Individual controls stay inside gameContainerView - only the container moves.
   private func reparentControls(for mode: LayoutMode) {
     switch mode {
-    case .iPhonePortrait:
-      // Game container and bets container go directly into main view
+    case .compact:
       reparent(gameContainerView, to: view)
       reparent(betsContainerView, to: view)
 
-    case .iPadPortrait:
-      // Game container and bets container go in main view
+    case .regularTall:
       reparent(gameContainerView, to: view)
       reparent(betsContainerView, to: view)
 
-    case .iPadLandscape:
+    case .regularWide, .compactWide:
       // Left container: game container
       reparent(gameContainerView, to: landscapeLeftContainer)
 
@@ -299,15 +321,13 @@ extension CrapsGameplayViewController {
 
   private func configureScrollViewForMode(_ mode: LayoutMode) {
     guard let betsScrollView = betsScrollView else { return }
-    // Hide scroll view only on iPad portrait (no scrolling)
-    // Show scroll view on iPhone and iPad landscape (with scrolling)
-    betsScrollView.isHidden = (mode == .iPadPortrait)
-    betsScrollView.isPagingEnabled = true  // Enable paging for both iPhone and iPad landscape
+    betsScrollView.isHidden = (mode != .compact && mode != .compactWide)
+    betsScrollView.isPagingEnabled = (mode == .compact || mode == .compactWide)
   }
 
-  // MARK: - Build iPhone Constraints
+  // MARK: - Build Compact Constraints
 
-  private func buildIPhoneConstraints() -> [NSLayoutConstraint] {
+  private func buildCompactConstraints() -> [NSLayoutConstraint] {
     var constraints: [NSLayoutConstraint] = []
 
     // Top stack view
@@ -324,18 +344,12 @@ extension CrapsGameplayViewController {
       betsContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       betsContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       betsContainerView.topAnchor.constraint(equalTo: topStackView.bottomAnchor, constant: 12),
-      // Device-specific: iPhone needs 156pt (136pt scroll + 20pt pageControl), iPad needs 188pt
-      betsContainerView.heightAnchor.constraint(
-        equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 188 : 156),
+      betsContainerView.heightAnchor.constraint(equalToConstant: 156),
 
       betsScrollView.leadingAnchor.constraint(equalTo: betsContainerView.leadingAnchor),
       betsScrollView.trailingAnchor.constraint(equalTo: betsContainerView.trailingAnchor),
       betsScrollView.topAnchor.constraint(equalTo: betsContainerView.topAnchor),
       betsScrollView.bottomAnchor.constraint(equalTo: pageControl.topAnchor, constant: -8),
-      // Device-specific: iPhone needs 136pt (16pt title + 12pt spacing + 2×50pt controls + 8pt spacing)
-      // iPad needs 168pt (16pt title + 12pt spacing + 2×65pt controls + 8pt spacing)
-      betsScrollView.heightAnchor.constraint(
-        equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 168 : 136),
 
       pageControl.centerXAnchor.constraint(equalTo: betsContainerView.centerXAnchor),
       pageControl.bottomAnchor.constraint(equalTo: betsContainerView.bottomAnchor),
@@ -360,37 +374,33 @@ extension CrapsGameplayViewController {
     ]
     constraints.append(contentsOf: gameContainerConstraints)
     print(
-      "📐 iPhone: gameContainerView constraints - top: betsContainer.bottom+12, bottom: bottomStack.top-24"
+      "📐 compact: gameContainerView constraints - top: betsContainer.bottom+12, bottom: bottomStack.top-24"
     )
 
-    // Bottom stack view - sized to content (60pt on iPhone, full height on iPad)
-    let chipHeight: CGFloat =
-      UIDevice.current.userInterfaceIdiom == .pad ? chipSelector.chipSize + 13 : 60
     constraints.append(contentsOf: [
       bottomStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
       bottomStackView.bottomAnchor.constraint(
         equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
-      chipSelector.heightAnchor.constraint(equalToConstant: chipHeight),
       // No width constraints - let bottomStack size naturally to its content
     ])
 
-    // Dice container
+    let preferredDiceWidth = flipDiceContainer.widthAnchor.constraint(equalToConstant: 180)
+    preferredDiceWidth.priority = .defaultHigh
     constraints.append(contentsOf: [
-      flipDiceContainer.leadingAnchor.constraint(equalTo: bottomStackView.trailingAnchor, constant: 16),
+      flipDiceContainer.leadingAnchor.constraint(
+        greaterThanOrEqualTo: bottomStackView.trailingAnchor, constant: 8),
       flipDiceContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-      flipDiceContainer.bottomAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: 0),
-      flipDiceContainer.heightAnchor.constraint(equalToConstant: 80),
-      flipDiceContainer.widthAnchor.constraint(
-        equalTo: view.widthAnchor, multiplier: 0.4, constant: -16),
+      flipDiceContainer.topAnchor.constraint(equalTo: bottomStackView.topAnchor),
+      flipDiceContainer.bottomAnchor.constraint(equalTo: bottomStackView.bottomAnchor, constant: 5),
+      preferredDiceWidth,
     ])
 
     return constraints
   }
 
-  // MARK: - Build iPad Portrait Constraints
+  // MARK: - Build Regular-Tall Constraints
 
-  private func buildIPadPortraitConstraints() -> [NSLayoutConstraint] {
+  private func buildRegularTallConstraints() -> [NSLayoutConstraint] {
     var constraints: [NSLayoutConstraint] = []
 
     // Top stack view
@@ -402,7 +412,7 @@ extension CrapsGameplayViewController {
       currentBetView.widthAnchor.constraint(equalToConstant: 100),
     ])
 
-    // Bonus bets container - 2x2 grid, no scrolling (iPad portrait)
+    // Bonus bets container - 2x2 grid, no scrolling (regular-tall)
     // Container will size naturally to fit the grid content
     constraints.append(contentsOf: [
       betsContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -421,7 +431,7 @@ extension CrapsGameplayViewController {
     ]
     constraints.append(contentsOf: gameContainerConstraints)
     print(
-      "📐 iPad Portrait: gameContainerView constraints - top: betsContainer.bottom+50, bottom: bottomStack.top-24"
+      "📐 regularTall: gameContainerView constraints - top: betsContainer.bottom+50, bottom: bottomStack.top-24"
     )
 
     // Bottom stack view - sized to content
@@ -434,23 +444,119 @@ extension CrapsGameplayViewController {
       // No width constraints - let bottomStack size naturally to its content
     ])
 
-    // Dice container - centered on screen for iPad portrait
-    let diceHeight: CGFloat = 100
+    // Dice container - centered on screen for regular-tall
     let diceWidth: CGFloat = 250
     constraints.append(contentsOf: [
-      flipDiceContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      flipDiceContainer.bottomAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: 0),
-      flipDiceContainer.heightAnchor.constraint(equalToConstant: diceHeight),
+      flipDiceContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+      flipDiceContainer.topAnchor.constraint(equalTo: bottomStackView.topAnchor),
+      flipDiceContainer.bottomAnchor.constraint(equalTo: bottomStackView.bottomAnchor, constant: 5),
       flipDiceContainer.widthAnchor.constraint(equalToConstant: diceWidth),
     ])
 
     return constraints
   }
 
-  // MARK: - Build iPad Landscape Constraints
+  /// Keep the point boxes and line bets above the chips and dice on the left.
+  /// Stack Come/Any 7, Field/C&E, then paged bonus bets on the right.
+  private func buildPhoneLandscapeConstraints() -> [NSLayoutConstraint] {
+    let safe = view.safeAreaLayoutGuide
+    let left = landscapeLeftContainer
+    let right = landscapeRightContainer
+    var constraints: [NSLayoutConstraint] = [
+      topStackView.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+      topStackView.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+      topStackTopConstraint,
+      instructionLabel.heightAnchor.constraint(equalToConstant: 40),
+      currentBetView.widthAnchor.constraint(equalToConstant: 100),
+      left.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      left.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.60),
+      left.topAnchor.constraint(equalTo: topStackView.bottomAnchor, constant: 4),
+      left.bottomAnchor.constraint(equalTo: bottomStackView.topAnchor, constant: -4),
+      right.leadingAnchor.constraint(equalTo: left.trailingAnchor),
+      right.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+      right.topAnchor.constraint(equalTo: left.topAnchor),
+      right.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+      gameContainerView.leadingAnchor.constraint(equalTo: left.leadingAnchor),
+      gameContainerView.trailingAnchor.constraint(equalTo: left.trailingAnchor),
+      gameContainerView.topAnchor.constraint(equalTo: left.topAnchor),
+      gameContainerView.bottomAnchor.constraint(equalTo: left.bottomAnchor),
+      pointStack.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 16),
+      pointStack.trailingAnchor.constraint(equalTo: left.trailingAnchor, constant: -16),
+      pointStack.topAnchor.constraint(equalTo: left.topAnchor),
+      pointStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 70),
+      fieldControl.topAnchor.constraint(equalTo: comeBetControl.bottomAnchor, constant: 6),
+      fieldControl.leadingAnchor.constraint(equalTo: right.leadingAnchor, constant: 16),
+      fieldControl.heightAnchor.constraint(equalToConstant: 40),
+      passLineControl.topAnchor.constraint(equalTo: pointStack.bottomAnchor, constant: 6),
+      passLineControl.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 16),
+      passLineControl.heightAnchor.constraint(equalToConstant: 40),
+      passLineControl.bottomAnchor.constraint(equalTo: left.bottomAnchor),
+      comeBetControl.leadingAnchor.constraint(equalTo: right.leadingAnchor, constant: 16),
+      comeBetControl.topAnchor.constraint(equalTo: right.topAnchor),
+      comeBetControl.heightAnchor.constraint(equalToConstant: 40),
+      betsContainerView.leadingAnchor.constraint(equalTo: right.leadingAnchor),
+      betsContainerView.trailingAnchor.constraint(equalTo: right.trailingAnchor),
+      betsContainerView.topAnchor.constraint(equalTo: fieldControl.bottomAnchor, constant: 8),
+      betsContainerView.bottomAnchor.constraint(equalTo: right.bottomAnchor),
+      betsScrollView.leadingAnchor.constraint(equalTo: betsContainerView.leadingAnchor),
+      betsScrollView.trailingAnchor.constraint(equalTo: betsContainerView.trailingAnchor),
+      betsScrollView.topAnchor.constraint(equalTo: betsContainerView.topAnchor),
+      betsScrollView.bottomAnchor.constraint(equalTo: pageControl.topAnchor, constant: -2),
+      pageControl.centerXAnchor.constraint(equalTo: betsContainerView.centerXAnchor),
+      pageControl.bottomAnchor.constraint(equalTo: betsContainerView.bottomAnchor),
+      pageControl.heightAnchor.constraint(equalToConstant: 16),
+      scrollContentView.leadingAnchor.constraint(equalTo: betsScrollView.contentLayoutGuide.leadingAnchor),
+      scrollContentView.trailingAnchor.constraint(equalTo: betsScrollView.contentLayoutGuide.trailingAnchor),
+      scrollContentView.topAnchor.constraint(equalTo: betsScrollView.contentLayoutGuide.topAnchor),
+      scrollContentView.bottomAnchor.constraint(equalTo: betsScrollView.contentLayoutGuide.bottomAnchor),
+      scrollContentView.heightAnchor.constraint(equalTo: betsScrollView.heightAnchor),
+      bottomStackView.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 16),
+      bottomStackView.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+      chipSelector.heightAnchor.constraint(equalToConstant: chipSelector.chipSize + 13),
+      flipDiceContainer.trailingAnchor.constraint(equalTo: left.trailingAnchor, constant: -16),
+      flipDiceContainer.widthAnchor.constraint(equalToConstant: 110),
+      flipDiceContainer.topAnchor.constraint(equalTo: chipSelector.topAnchor),
+      flipDiceContainer.bottomAnchor.constraint(equalTo: bottomStackView.bottomAnchor, constant: 5),
+    ]
+    if let seven = anySevenControl {
+      constraints += [
+        comeBetControl.trailingAnchor.constraint(equalTo: seven.leadingAnchor, constant: -6),
+        seven.trailingAnchor.constraint(equalTo: right.trailingAnchor, constant: -16),
+        seven.widthAnchor.constraint(equalTo: comeBetControl.widthAnchor, multiplier: 0.5),
+        seven.topAnchor.constraint(equalTo: comeBetControl.topAnchor),
+        seven.bottomAnchor.constraint(equalTo: comeBetControl.bottomAnchor),
+      ]
+    } else {
+      constraints.append(comeBetControl.trailingAnchor.constraint(equalTo: right.trailingAnchor, constant: -16))
+    }
+    if let cAndE = cAndETriZoneControl {
+      constraints += [
+        fieldControl.trailingAnchor.constraint(equalTo: cAndE.leadingAnchor, constant: -6),
+        cAndE.trailingAnchor.constraint(equalTo: right.trailingAnchor, constant: -16),
+        cAndE.widthAnchor.constraint(equalTo: right.widthAnchor, multiplier: 0.28),
+        cAndE.topAnchor.constraint(equalTo: fieldControl.topAnchor),
+        cAndE.bottomAnchor.constraint(equalTo: fieldControl.bottomAnchor),
+      ]
+    } else {
+      constraints.append(fieldControl.trailingAnchor.constraint(equalTo: right.trailingAnchor, constant: -16))
+    }
+    if let dontPass = dontPassControl {
+      constraints += [
+        passLineControl.trailingAnchor.constraint(equalTo: dontPass.leadingAnchor, constant: -6),
+        dontPass.trailingAnchor.constraint(equalTo: left.trailingAnchor, constant: -16),
+        dontPass.widthAnchor.constraint(equalTo: passLineControl.widthAnchor),
+        dontPass.topAnchor.constraint(equalTo: passLineControl.topAnchor),
+        dontPass.bottomAnchor.constraint(equalTo: passLineControl.bottomAnchor),
+      ]
+    } else {
+      constraints.append(passLineControl.trailingAnchor.constraint(equalTo: left.trailingAnchor, constant: -16))
+    }
+    return constraints
+  }
 
-  private func buildIPadLandscapeConstraints() -> [NSLayoutConstraint] {
+  // MARK: - Build Regular-Wide Constraints
+
+  private func buildRegularWideConstraints() -> [NSLayoutConstraint] {
     var constraints: [NSLayoutConstraint] = []
 
     let leftC = landscapeLeftContainer
@@ -458,8 +564,8 @@ extension CrapsGameplayViewController {
 
     // Top stack view - constrain height to prevent it from growing too tall in landscape
     constraints.append(contentsOf: [
-      topStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      topStackView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+      topStackView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      topStackView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
       topStackTopConstraint,
       topStackView.heightAnchor.constraint(lessThanOrEqualToConstant: 60),  // Max height in landscape
       instructionLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
@@ -470,18 +576,17 @@ extension CrapsGameplayViewController {
     // Container layout: Both halves independently constrained to topStack and bottomStack
     // This ensures they don't affect each other's sizing
     constraints.append(contentsOf: [
-      // Left container: 50% width, independent vertical constraints
-      leftC.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      // The table takes most of the width, with the chip tray below it.
+      leftC.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       leftC.topAnchor.constraint(equalTo: topStackView.bottomAnchor, constant: 12),
       leftC.bottomAnchor.constraint(equalTo: bottomStackView.topAnchor, constant: -8),
-      leftC.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.5),
+      leftC.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor, multiplier: 0.64),
 
-      // Right container: 50% width, INDEPENDENT vertical constraints (not tied to leftC)
-      rightC.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // The sidebar runs down alongside the table and chip tray.
+      rightC.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       rightC.topAnchor.constraint(equalTo: topStackView.bottomAnchor, constant: 12),  // Independent!
-      rightC.bottomAnchor.constraint(equalTo: bottomStackView.topAnchor, constant: -8),  // Independent!
+      rightC.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       rightC.leadingAnchor.constraint(equalTo: leftC.trailingAnchor),
-      rightC.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.5),
     ])
 
     // Left container: game container fills it completely
@@ -493,38 +598,35 @@ extension CrapsGameplayViewController {
     ]
     constraints.append(contentsOf: gameContainerConstraints)
     print(
-      "📐 iPad Landscape: gameContainerView constraints - fills landscapeLeftContainer completely")
-    print("📐 landscapeLeftContainer: top=topStack.bottom+12, bottom=bottomStack.top-8, width=50%")
+      "📐 regularWide: gameContainerView constraints - fills landscapeLeftContainer completely")
     print(
-      "📐 landscapeRightContainer: top=topStack.bottom+12, bottom=bottomStack.top-8, width=50% (INDEPENDENT)"
+      "📐 landscapeRightContainer: top=topStack.bottom+12, bottom=bottomStack.top-8, "
     )
 
-    // Right container: Bonus bets in single column (no scrolling, no actions)
+    // The sidebar shows every enabled bonus group and Actions.
     // Add padding to match the left side
     constraints.append(contentsOf: [
-      betsContainerView.leadingAnchor.constraint(equalTo: rightC.leadingAnchor, constant: 8),
+      betsContainerView.leadingAnchor.constraint(equalTo: rightC.leadingAnchor, constant: 16),
       betsContainerView.trailingAnchor.constraint(equalTo: rightC.trailingAnchor, constant: -16),
       betsContainerView.topAnchor.constraint(equalTo: rightC.topAnchor),
-      betsContainerView.bottomAnchor.constraint(equalTo: rightC.bottomAnchor),
+      betsContainerView.bottomAnchor.constraint(equalTo: rightC.bottomAnchor, constant: 0),
       // Column stack is constrained inside betsContainerView in rebuildBetViews
     ])
 
-    // Dice container: centered, bottom edge - slightly scaled up for iPad
-    let diceHeight: CGFloat = 100
+    // Align the dice with the table column.
     let diceWidth: CGFloat = 250
     constraints.append(contentsOf: [
-      flipDiceContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      flipDiceContainer.bottomAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: 0),
-      flipDiceContainer.heightAnchor.constraint(equalToConstant: diceHeight),
+      flipDiceContainer.trailingAnchor.constraint(equalTo: leftC.trailingAnchor, constant: -8),
+      flipDiceContainer.topAnchor.constraint(equalTo: bottomStackView.topAnchor),
+      flipDiceContainer.bottomAnchor.constraint(equalTo: bottomStackView.bottomAnchor, constant: 5),
       flipDiceContainer.widthAnchor.constraint(equalToConstant: diceWidth),
     ])
 
     // Bottom stack view: bottom-left, compact height in landscape to maximize game area
-    let chipHeight: CGFloat = chipSelector.chipSize + 9
+    let chipHeight: CGFloat = chipSelector.chipSize + 13
     let bottomBarHeight = chipHeight + 30 + 12  // chipSelector + balanceView + spacing
     constraints.append(contentsOf: [
-      bottomStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+      bottomStackView.leadingAnchor.constraint(equalTo: leftC.leadingAnchor, constant: 12),
       bottomStackView.bottomAnchor.constraint(
         equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
       bottomStackView.heightAnchor.constraint(equalToConstant: bottomBarHeight),
@@ -539,14 +641,15 @@ extension CrapsGameplayViewController {
 // MARK: - Associated Object Keys
 
 private struct AssociatedKeys {
-  static var iPhoneConstraints = "iPhoneConstraints"
-  static var iPadPortraitConstraints = "iPadPortraitConstraints"
-  static var iPadLandscapeConstraints = "iPadLandscapeConstraints"
+  static var compactConstraints = "compactConstraints"
+  static var regularTallConstraints = "regularTallConstraints"
+  static var regularWideConstraints = "regularWideConstraints"
   static var currentActiveConstraints = "currentActiveConstraints"
   static var previousLayoutMode = "previousLayoutMode"
   static var landscapeLeftContainer = "landscapeLeftContainer"
   static var landscapeRightContainer = "landscapeRightContainer"
-  static var iPadContainersCreated = "iPadContainersCreated"
+  static var splitContainersCreated = "splitContainersCreated"
+  static var isApplyingLayout = "isApplyingLayout"
 }
 
 private extension UIStackView {

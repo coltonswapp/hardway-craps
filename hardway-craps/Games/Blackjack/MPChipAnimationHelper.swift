@@ -33,8 +33,8 @@ final class MPChipAnimationHelper {
     let chip = SmallBetChip()
     chip.amount = amount
     chip.translatesAutoresizingMaskIntoConstraints = true
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    let size: CGFloat = isIPad ? 30 * 1.25 : 30
+    let size = context.containerView?.layoutMetrics.smallChipSize
+      ?? LayoutMetrics.forActiveWindow.smallChipSize
     chip.frame = CGRect(x: 0, y: 0, width: size, height: size)
     chip.isHidden = false
     return chip

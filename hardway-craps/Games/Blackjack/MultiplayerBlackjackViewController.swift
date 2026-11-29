@@ -480,7 +480,7 @@ class MultiplayerBlackjackViewController: BaseGameplayViewController, UIScrollVi
     private func setupLoadingOverlay() {
         loadingOverlayView = UIView()
         loadingOverlayView.translatesAutoresizingMaskIntoConstraints = false
-        loadingOverlayView.backgroundColor = .black
+        loadingOverlayView.backgroundColor = HardwayColors.canvas
         view.addSubview(loadingOverlayView)
         
         loadingLabel = UILabel()
@@ -492,7 +492,7 @@ class MultiplayerBlackjackViewController: BaseGameplayViewController, UIScrollVi
         
         loadingSpinner = NNLoadingSpinner()
         loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
-        loadingSpinner.configure(with: .white)
+        loadingSpinner.configure(with: HardwayColors.primaryText)
         loadingOverlayView.addSubview(loadingSpinner)
         
         loadingErrorLabel = UILabel()
@@ -2513,7 +2513,7 @@ class MultiplayerBlackjackViewController: BaseGameplayViewController, UIScrollVi
     }
     
     private func applyReadyUpButtonAppearance(isReady: Bool) {
-        dealButton.tintColor = .white
+        dealButton.tintColor = HardwayColors.primaryText
         if isReady {
             dealButton.setTitle("", for: .normal)
             let image = UIImage(systemName: "checkmark.circle.fill")

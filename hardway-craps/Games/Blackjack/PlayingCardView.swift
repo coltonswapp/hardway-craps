@@ -54,7 +54,7 @@ final class PlayingCardView: UIView {
         case two = "2"
     }
     
-    private let backView = UIView()
+    private let backView = UIImageView(image: UIImage(named: "HardwaysCardBack"))
     private let valueLabel = UILabel()
     private let suitImageView = UIImageView()
     
@@ -174,7 +174,8 @@ final class PlayingCardView: UIView {
         backView.backgroundColor = HardwayColors.surfaceGray
         backView.layer.cornerRadius = 8
         backView.layer.masksToBounds = true
-        backView.layer.borderWidth = 1
+        backView.contentMode = .scaleToFill
+        backView.layer.borderWidth = 0
         backView.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
         backView.alpha = 0
         

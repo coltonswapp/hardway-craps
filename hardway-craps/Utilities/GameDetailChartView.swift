@@ -12,6 +12,7 @@ import UIKit
 struct GameDetailChartView: View {
   private let points: [ChartPoint]
   /// Domain value under scrub/tap (snapped via Chart proxy).
+  @ScaledMetric(relativeTo: .subheadline) private var readoutHeight: CGFloat = 58
   @State private var selectedRoll: Int?
   @State private var ruleXInGeometry: CGFloat?
   @State private var scrubPointInGeometry: CGPoint?
@@ -52,7 +53,12 @@ struct GameDetailChartView: View {
   }
 
   var body: some View {
-    configuredChart
+    VStack(alignment: .leading, spacing: 12) {
+      selectionCopy(for: selectedPoint)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: readoutHeight, alignment: .topLeading)
+      configuredChart
+    }
       .padding(.vertical, 8)
       .onChange(of: lockOuterScrollForChart) { _, locked in
         lockParentVerticalScrollWhileDragging?(locked)
@@ -73,7 +79,7 @@ struct GameDetailChartView: View {
           y: .value("Amount", point.balance)
         )
         .foregroundStyle(by: .value("Series", "Balance"))
-        .interpolationMethod(.catmullRom)
+        .interpolationMethod(.linear)
       }
       ForEach(points) { point in
         LineMark(
@@ -81,7 +87,7 @@ struct GameDetailChartView: View {
           y: .value("Amount", point.betSize)
         )
         .foregroundStyle(by: .value("Series", "Bet Size"))
-        .interpolationMethod(.catmullRom)
+        .interpolationMethod(.linear)
       }
       ForEach(points.filter(\.isATMVisit)) { point in
         PointMark(
@@ -97,13 +103,13 @@ struct GameDetailChartView: View {
           x: .value(rollOrHandLabel, selectedPoint.rollIndex),
           y: .value("Amount", selectedPoint.balance)
         )
-        .foregroundStyle(Color(HardwayColors.yellow))
+        .foregroundStyle(Color(uiColor: .systemBlue))
 
         PointMark(
           x: .value(rollOrHandLabel, selectedPoint.rollIndex),
           y: .value("Amount", selectedPoint.betSize)
         )
-        .foregroundStyle(Color(HardwayColors.label))
+        .foregroundStyle(Color(uiColor: .systemOrange))
       }
     }
   }
@@ -128,15 +134,15 @@ struct GameDetailChartView: View {
     if hasCashInfusions {
       lineChart
         .chartForegroundStyleScale([
-          "Balance": Color(HardwayColors.yellow),
-          "Bet Size": Color(HardwayColors.label),
-          "Cash Infusion": Color.green,
+          "Balance": Color(uiColor: .systemBlue),
+          "Bet Size": Color(uiColor: .systemOrange),
+          "Cash Infusion": Color(uiColor: .systemGreen),
         ])
     } else {
       lineChart
         .chartForegroundStyleScale([
-          "Balance": Color(HardwayColors.yellow),
-          "Bet Size": Color(HardwayColors.label),
+          "Balance": Color(uiColor: .systemBlue),
+          "Bet Size": Color(uiColor: .systemOrange),
         ])
     }
   }
@@ -146,15 +152,6 @@ struct GameDetailChartView: View {
       let plotFrame = geometry[proxy.plotAreaFrame]
       ZStack(alignment: .topLeading) {
         scrubRuleLine(plotFrame: plotFrame)
-
-        if let selectedPoint {
-          let anchorX = scrubTooltipAnchorX(proxy: proxy, plotFrame: plotFrame, selectedPoint: selectedPoint)
-          let tooltipCenter = ChartScrub.chartTooltipCenter(anchorX: anchorX, plot: plotFrame)
-
-          balanceTooltipCard(for: selectedPoint)
-            .frame(maxWidth: ChartScrub.tooltipMaxWidth, alignment: .leading)
-            .position(x: tooltipCenter.x, y: tooltipCenter.y)
-        }
 
         ChartPlotScrubLayer(
           plotFrame: plotFrame,
@@ -180,42 +177,25 @@ struct GameDetailChartView: View {
         path.move(to: CGPoint(x: ruleX, y: plotFrame.minY))
         path.addLine(to: CGPoint(x: ruleX, y: plotFrame.maxY))
       }
-      .stroke(Color(HardwayColors.label), style: StrokeStyle(lineWidth: 1, dash: [4]))
+      .stroke(Color(uiColor: .secondaryLabel), style: StrokeStyle(lineWidth: 1, dash: [4]))
     }
   }
 
-  /// Tooltip sits beside the scrub line while dragging; after release (tap flash) uses snapped category center.
-  private func scrubTooltipAnchorX(proxy: ChartProxy, plotFrame: CGRect, selectedPoint: ChartPoint)
-    -> CGFloat
-  {
-    if let rx = ruleXInGeometry {
-      return rx
+  private func selectionCopy(for point: ChartPoint?) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(point.map { "\(rollOrHandLabel) \($0.rollIndex)" } ?? "Balance & bet size")
+        .font(.subheadline.weight(.semibold))
+      if let point {
+        Text("Balance: $\(point.balance)   ·   Bet: $\(point.betSize)")
+          .font(.subheadline.monospacedDigit())
+      } else {
+        Text("Touch and drag to explore")
+          .font(.subheadline)
+          .foregroundStyle(Color(uiColor: .secondaryLabel))
+      }
     }
-    if let xPosition = proxy.position(forX: selectedPoint.rollIndex) {
-      return plotFrame.origin.x + xPosition
-    }
-    return plotFrame.midX
-  }
-
-  private func balanceTooltipCard(for point: ChartPoint) -> some View {
-    selectionCopy(for: point)
-      .padding(8)
-      .background(Color.black.opacity(0.8))
-      .cornerRadius(8)
-  }
-
-  private func selectionCopy(for point: ChartPoint) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("\(isBlackjack ? "Hand" : "Roll") \(point.rollIndex)")
-        .font(.caption2)
-        .foregroundStyle(Color.white)
-      Text("Balance: $\(point.balance)")
-        .font(.caption2)
-        .foregroundStyle(Color(HardwayColors.yellow))
-      Text("Bet: $\(point.betSize)")
-        .font(.caption2)
-        .foregroundStyle(Color(HardwayColors.label))
-    }
+    .foregroundStyle(Color(uiColor: .label))
+    .accessibilityElement(children: .combine)
   }
 
   private var selectedPoint: ChartPoint? {

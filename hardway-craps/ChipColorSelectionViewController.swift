@@ -97,6 +97,7 @@ final class ChipColorSelectionViewController: UITableViewController {
         
         // Store the color set name directly (new system)
         UserDefaults.standard.set(colorSet.name, forKey: "ChipColorSetName")
+        UserDefaults.standard.set(false, forKey: "LightThemeChipPaletteOverride")
         
         // Also update the old color key for backward compatibility
         // Map color set name back to old color key if possible

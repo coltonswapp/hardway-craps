@@ -25,7 +25,7 @@ final class GameSessionEmptyStateView: UIView {
     let iv = UIImageView()
     iv.translatesAutoresizingMaskIntoConstraints = false
     iv.contentMode = .scaleAspectFit
-    iv.tintColor = UIColor.white.withAlphaComponent(0.42)
+    iv.tintColor = HardwayColors.primaryText.withAlphaComponent(0.42)
     return iv
   }()
 
@@ -33,7 +33,7 @@ final class GameSessionEmptyStateView: UIView {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.font = .systemFont(ofSize: 20, weight: .semibold)
-    label.textColor = .white
+    label.textColor = HardwayColors.primaryText
     label.textAlignment = .center
     label.numberOfLines = 0
     label.lineBreakMode = .byWordWrapping

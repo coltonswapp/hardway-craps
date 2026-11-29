@@ -25,6 +25,23 @@ final class BlackjackBetManager {
     private(set) var rebetAmount: Int
     private(set) var consecutiveBetCount: Int = 0
     private(set) var lastBetAmount: Int = 0
+    private(set) var startingBets: [Int] = []
+
+    func snapshotStartingBets(_ bets: [Int]) {
+        startingBets = bets
+        if let first = bets.first { trackBetForRebet(amount: first) }
+    }
+
+    /// Returns only the extra funds needed; existing reserved chips count toward rebet.
+    func rebetPlan(currentBets: [Int], balance: Int, excludedSpots: Set<Int> = []) -> [Int]? {
+        guard rebetEnabled else { return nil }
+        let desired = currentBets.indices.map { index in
+            if currentBets[index] > 0 || excludedSpots.contains(index) { return currentBets[index] }
+            return index < startingBets.count ? startingBets[index] : rebetAmount
+        }
+        guard desired.reduce(0, +) <= balance + currentBets.reduce(0, +) else { return nil }
+        return desired
+    }
 
     // MARK: - Initialization
 

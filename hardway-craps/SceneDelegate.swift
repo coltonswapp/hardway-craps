@@ -19,10 +19,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // If using a storyboard, the `window` property will automatically be initialized and attached to the scene.
         // This delegate does not imply the connecting scene or session are new (see `application:configurationForConnectingSceneSession` instead).
         guard let windowScene = (scene as? UIWindowScene) else { return }
-        window = UIWindow(frame: windowScene.coordinateSpace.bounds)
-        window?.windowScene = windowScene
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = HardwayColors.canvas
+        appearance.titleTextAttributes = [.foregroundColor: HardwayColors.primaryText]
+        appearance.largeTitleTextAttributes = [.foregroundColor: HardwayColors.primaryText]
+        UINavigationBar.appearance().standardAppearance = appearance
+        UINavigationBar.appearance().scrollEdgeAppearance = appearance
+        UINavigationBar.appearance().compactAppearance = appearance
+        UINavigationBar.appearance().tintColor = HardwayColors.primaryText
+
+        window = LayoutMetricsWindow(windowScene: windowScene)
+        window?.overrideUserInterfaceStyle = GameAppearance.style
         window?.rootViewController = UINavigationController(rootViewController: MainViewController())
         window?.makeKeyAndVisible()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refreshThemePalette), name: .gameThemeDidChange, object: nil)
         
         // Handle URL if app was launched from a URL
         if let urlContext = connectionOptions.urlContexts.first {
@@ -30,6 +42,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
     
+    @objc private func refreshThemePalette() {
+        guard let window else { return }
+        window.traitOverrides[GameThemeRevision.self] = window.traitCollection[GameThemeRevision.self] + 1
+    }
+
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         guard let url = URLContexts.first?.url else { return }
         

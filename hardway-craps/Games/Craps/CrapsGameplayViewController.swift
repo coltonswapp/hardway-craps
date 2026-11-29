@@ -6,6 +6,9 @@
 //
 
 import UIKit
+#if DEBUG
+import SwiftUI
+#endif
 
 class CrapsGameplayViewController: UIViewController {
 
@@ -58,6 +61,11 @@ class CrapsGameplayViewController: UIViewController {
   var pointStack: PointStack!
   var gameContainerView: UIView!
   // Spacing constraints for controls inside gameContainerView (adjustable per layout mode)
+  private var gameTableConstraints: [NSLayoutConstraint] = []
+  private var standardBetRowConstraints: [NSLayoutConstraint] = []
+  private var wideBetRowConstraints: [NSLayoutConstraint] = []
+  private var minimumBetRowHeightConstraint: NSLayoutConstraint?
+  private var preferredBetRowHeightConstraint: NSLayoutConstraint?
   var gameContainerSpacingConstraints: [NSLayoutConstraint] = []
   var flipDiceContainer: FlipDiceContainer!
   var crapsAutoplayer: CrapsAutoplayer?
@@ -73,6 +81,7 @@ class CrapsGameplayViewController: UIViewController {
   private var scrollContentWidthConstraint: NSLayoutConstraint?
   private var activeBetViewConstraints: [NSLayoutConstraint] = []
   private var previousBonusBetSettings: (hardways: Bool, makeEm: Bool, horn: Bool)?
+  private var lastBetPageWidth: CGFloat = 0
   var betsScrollView: UIScrollView!
   var pageControl: UIPageControl!
   var betsContainerView: UIView!
@@ -155,8 +164,12 @@ class CrapsGameplayViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .black
+    view.backgroundColor = HardwayColors.canvas
     title = gameplayNavigationTitle
+    registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (controller: CrapsGameplayViewController, _: UITraitCollection) in
+      controller.refreshGameAppearance()
+    }
+
 
     // Setup managers first
     setupManagers()
@@ -237,16 +250,15 @@ class CrapsGameplayViewController: UIViewController {
     setupFieldControl()
 
     setupComeBetControl()
+    setupAnySevenControl()
     if !isCrapless {
-      setupAnySevenControl()
       setupCAndETriZoneControl()
     }
 
     // 10. Setup game container view (holds all gameplay controls with internal constraints)
     setupGameContainerView()
 
-    // Come + C&E are created after the first `updatePassLineOddsVisibility()` (from pass line setup).
-    // Refresh so C&E is not left in the initial disabled state.
+    // Refresh the bet controls created after Pass Line setup.
     updatePassLineOddsVisibility()
 
     setupDebugMenu()
@@ -264,8 +276,14 @@ class CrapsGameplayViewController: UIViewController {
     // Initialize chip availability and set based on starting balance
     chipSelector.updateBalance(balance)
 
-    // Apply initial layout based on device and orientation
-    applyLayout(for: currentLayoutMode)
+    if view.bounds.width > 1 {
+      applyLayout(for: currentLayoutMode)
+    }
+
+    registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) {
+      (vc: CrapsGameplayViewController, _) in
+      vc.applyLayoutIfModeChanged()
+    }
   }
 
   // MARK: - Manager Setup
@@ -350,6 +368,19 @@ class CrapsGameplayViewController: UIViewController {
     sessionManager.resumeSessionTimer()
   }
 
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    applyGameAppearance()
+  }
+
+  private func applyGameAppearance() {
+    refreshGameAppearance()
+  }
+
+  private func refreshGameAppearance() {
+    chipSelector?.applyThemePalette()
+  }
+
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     // Track screen visit for tip rules
@@ -415,25 +446,28 @@ class CrapsGameplayViewController: UIViewController {
     // Initialize chip selector indicator position after layout
     // Force chipSelector to layout its subviews first, then initialize indicator
     if let chipSelector = chipSelector {
+      let width = view.safeAreaLayoutGuide.layoutFrame.width
+      // At narrow widths, scale from 50 points at 400 to the usual 60 at 480.
+      let isShortLandscape = currentLayoutMode == .compactWide
+      chipSelector.maximumChipSize = isShortLandscape ? 44 : (width < 480 ? max(50, floor(50 + (width - 400) / 8)) : nil)
+      let chipSize = chipSelector.chipSize
+      let defaultOverlap = chipSize * chipSelector.layoutMetrics.chipOverlapFraction
+      // Reserve room for the dice and margins before spreading out the chips.
+      let overlapToFit = (5 * chipSize + 2.7 * chipSize + 40 - width) / 4
+      chipSelector.chipOverlap = isShortLandscape ? 10 : min(defaultOverlap, max(10, overlapToFit))
+      flipDiceContainer.preferredDieSize = chipSize * 0.85
       chipSelector.layoutIfNeeded()
       DispatchQueue.main.async { [weak self] in
         self?.chipSelector?.initializeIndicatorPosition()
       }
     }
-  }
 
-  override func viewWillTransition(
-    to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator
-  ) {
-    super.viewWillTransition(to: size, with: coordinator)
-    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-
-    let newMode: LayoutMode = size.width > size.height ? .iPadLandscape : .iPadPortrait
-
-    coordinator.animate(alongsideTransition: { _ in
-      self.applyLayout(for: newMode)
-      self.view.layoutIfNeeded()
-    })
+    applyLayoutIfModeChanged()
+    if let pager = betsScrollView, !pager.isHidden, pager.bounds.width > 0,
+      pager.bounds.width != lastBetPageWidth {
+      lastBetPageWidth = pager.bounds.width
+      pager.setContentOffset(CGPoint(x: CGFloat(pageControl.currentPage) * lastBetPageWidth, y: 0), animated: false)
+    }
   }
 
   func recordBalanceSnapshot() {
@@ -530,6 +564,7 @@ class CrapsGameplayViewController: UIViewController {
       target: self,
       action: #selector(showSettings)
     )
+    settingsButton.accessibilityIdentifier = "crapsSettings"
     navigationItem.rightBarButtonItem = settingsButton
   }
 
@@ -572,9 +607,25 @@ class CrapsGameplayViewController: UIViewController {
       }
     }
 
+    settingsVC.onAppearanceChanged = { [weak self] in
+      self?.refreshGameAppearance()
+    }
+
     settingsVC.onShowGameDetails = { [weak self] in
       self?.showCurrentGameDetails()
     }
+
+    #if DEBUG
+    settingsVC.navigationItem.leftBarButtonItem = UIBarButtonItem(
+      title: "Theme Editor",
+      primaryAction: UIAction { [weak settingsVC] _ in
+        guard let navigation = settingsVC?.navigationController else { return }
+        navigation.sheetPresentationController?.animateChanges {
+          navigation.sheetPresentationController?.selectedDetentIdentifier = .large
+        }
+        navigation.pushViewController(UIHostingController(rootView: CrapsThemeEditor()), animated: true)
+      })
+    #endif
 
     let navigationController = UINavigationController(rootViewController: settingsVC)
 
@@ -1103,6 +1154,14 @@ class CrapsGameplayViewController: UIViewController {
       gameContainerView.addSubview(dontPass)
     }
 
+    let outlinedControls: [UIView?] = [
+      fieldControl, comeBetControl, anySevenControl, passLineControl, dontPassControl,
+    ]
+    for control in outlinedControls.compactMap({ $0 }) {
+      CrapsControlOutline.apply(to: control)
+    }
+    cAndETriZoneControl?.applyCrapsOutline()
+
     let spacing: CGFloat = 6
 
     comeBetControl.setContentHuggingPriority(.required, for: .vertical)
@@ -1118,16 +1177,36 @@ class CrapsGameplayViewController: UIViewController {
     dontPassControl?.setContentHuggingPriority(.required, for: .vertical)
     dontPassControl?.setContentCompressionResistancePriority(.required, for: .vertical)
 
+    let standardRowHeight = LayoutMetrics(usesRegularMetrics: false).plainControlHeight
+    let pointHeightBeforeBetRowsGrow = pointStack.heightAnchor.constraint(
+      greaterThanOrEqualToConstant: 180)
+    pointHeightBeforeBetRowsGrow.priority = UILayoutPriority(752)
+
+    let minimumRowHeight = passLineControl.heightAnchor.constraint(
+      greaterThanOrEqualToConstant: standardRowHeight)
+    minimumBetRowHeightConstraint = minimumRowHeight
+    minimumRowHeight.priority = UILayoutPriority(753)
+    let preferredRowHeight = passLineControl.heightAnchor.constraint(
+      equalToConstant: standardRowHeight)
+    preferredRowHeight.priority = UILayoutPriority(751)
+    preferredBetRowHeightConstraint = preferredRowHeight
+
+    // Keep the rows usable, then give the point boxes room before the
+    // bet rows use any extra height. Width alone can't enlarge the rows.
     var constraints: [NSLayoutConstraint] = [
       pointStack.topAnchor.constraint(equalTo: gameContainerView.topAnchor),
       pointStack.leadingAnchor.constraint(equalTo: gameContainerView.leadingAnchor, constant: 16),
       pointStack.trailingAnchor.constraint(
         equalTo: gameContainerView.trailingAnchor, constant: -16),
       pointStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
+      pointHeightBeforeBetRowsGrow,
+      minimumRowHeight,
+      preferredRowHeight,
+      fieldControl.heightAnchor.constraint(equalTo: passLineControl.heightAnchor),
     ]
 
-    if isCrapless {
-      // Crapless: point boxes → field (full width) → pass (leading) + come (trailing) on one row
+    if isCrapless, let anySeven = anySevenControl {
+      // Crapless: Field and Any 7 above Pass Line and Come.
       let pointToFieldSpacing = pointStack.bottomAnchor.constraint(
         equalTo: fieldControl.topAnchor, constant: -60)
       let fieldToPassRowSpacing = fieldControl.bottomAnchor.constraint(
@@ -1142,8 +1221,12 @@ class CrapsGameplayViewController: UIViewController {
         pointToFieldSpacing,
         fieldControl.leadingAnchor.constraint(
           equalTo: gameContainerView.leadingAnchor, constant: 16),
-        fieldControl.trailingAnchor.constraint(
+        fieldControl.trailingAnchor.constraint(equalTo: anySeven.leadingAnchor, constant: -spacing),
+        anySeven.trailingAnchor.constraint(
           equalTo: gameContainerView.trailingAnchor, constant: -16),
+        anySeven.widthAnchor.constraint(equalTo: fieldControl.widthAnchor, multiplier: 1.0 / 3),
+        anySeven.topAnchor.constraint(equalTo: fieldControl.topAnchor),
+        anySeven.bottomAnchor.constraint(equalTo: fieldControl.bottomAnchor),
         fieldToPassRowSpacing,
         passLineControl.leadingAnchor.constraint(
           equalTo: gameContainerView.leadingAnchor, constant: 16),
@@ -1167,22 +1250,33 @@ class CrapsGameplayViewController: UIViewController {
         pointToComeSpacing, comeToFieldSpacing, fieldToPassDontSpacing,
       ]
 
-      constraints += [pointToComeSpacing]
+      constraints += [
+        pointToComeSpacing,
+        comeBetControl.heightAnchor.constraint(equalTo: fieldControl.heightAnchor),
+      ]
 
       if let cAndE = cAndETriZoneControl, let anySeven = anySevenControl {
-        constraints += [
-          comeBetControl.leadingAnchor.constraint(
-            equalTo: gameContainerView.leadingAnchor, constant: 16),
-          anySeven.leadingAnchor.constraint(
-            equalTo: comeBetControl.trailingAnchor, constant: spacing),
-          anySeven.trailingAnchor.constraint(
-            equalTo: cAndE.leadingAnchor, constant: -spacing),
+        standardBetRowConstraints = [
+          anySeven.trailingAnchor.constraint(equalTo: cAndE.leadingAnchor, constant: -spacing),
           comeBetControl.topAnchor.constraint(equalTo: cAndE.topAnchor),
           comeBetControl.bottomAnchor.constraint(equalTo: cAndE.bottomAnchor),
-          anySeven.topAnchor.constraint(equalTo: cAndE.topAnchor),
-          anySeven.bottomAnchor.constraint(equalTo: cAndE.bottomAnchor),
           comeBetControl.widthAnchor.constraint(equalTo: cAndE.widthAnchor, multiplier: 0.85),
           anySeven.widthAnchor.constraint(equalTo: cAndE.widthAnchor, multiplier: 0.5),
+          fieldControl.trailingAnchor.constraint(equalTo: gameContainerView.trailingAnchor, constant: -16),
+        ]
+        wideBetRowConstraints = [
+          anySeven.trailingAnchor.constraint(equalTo: gameContainerView.trailingAnchor, constant: -16),
+          anySeven.widthAnchor.constraint(equalTo: comeBetControl.widthAnchor, multiplier: 0.5),
+          fieldControl.trailingAnchor.constraint(equalTo: cAndE.leadingAnchor, constant: -spacing),
+          fieldControl.topAnchor.constraint(equalTo: cAndE.topAnchor),
+          fieldControl.bottomAnchor.constraint(equalTo: cAndE.bottomAnchor),
+          cAndE.widthAnchor.constraint(equalTo: anySeven.widthAnchor),
+        ]
+        constraints += standardBetRowConstraints + [
+          comeBetControl.leadingAnchor.constraint(equalTo: gameContainerView.leadingAnchor, constant: 16),
+          anySeven.leadingAnchor.constraint(equalTo: comeBetControl.trailingAnchor, constant: spacing),
+          anySeven.topAnchor.constraint(equalTo: comeBetControl.topAnchor),
+          anySeven.bottomAnchor.constraint(equalTo: comeBetControl.bottomAnchor),
           cAndE.trailingAnchor.constraint(equalTo: gameContainerView.trailingAnchor, constant: -16),
           comeToFieldSpacing,
         ]
@@ -1197,12 +1291,13 @@ class CrapsGameplayViewController: UIViewController {
       }
 
       constraints += [
-        fieldControl.leadingAnchor.constraint(
-          equalTo: gameContainerView.leadingAnchor, constant: 16),
-        fieldControl.trailingAnchor.constraint(
-          equalTo: gameContainerView.trailingAnchor, constant: -16),
+        fieldControl.leadingAnchor.constraint(equalTo: gameContainerView.leadingAnchor, constant: 16),
         fieldToPassDontSpacing,
       ]
+      if standardBetRowConstraints.isEmpty {
+        constraints.append(
+          fieldControl.trailingAnchor.constraint(equalTo: gameContainerView.trailingAnchor, constant: -16))
+      }
 
       if let dontPass = dontPassControl {
         passLineControlWidthConstraint = passLineControl.widthAnchor.constraint(
@@ -1230,28 +1325,60 @@ class CrapsGameplayViewController: UIViewController {
       }
     }
 
+    gameTableConstraints = constraints
     NSLayoutConstraint.activate(constraints)
 
     // Add container to view - positioning constraints will be set in applyLayout()
     view.addSubview(gameContainerView)
   }
 
+  /// Release the table geometry before moving the same live bet controls between columns.
+  func prepareGameControls(for mode: LayoutMode, sidebar: UIView) {
+    NSLayoutConstraint.deactivate(gameTableConstraints + standardBetRowConstraints + wideBetRowConstraints)
+    let parent = mode == .compactWide ? sidebar : gameContainerView!
+    for control in [comeBetControl as UIView?, anySevenControl, fieldControl, cAndETriZoneControl].compactMap({ $0 }) {
+      if control.superview !== parent {
+        control.removeFromSuperview()
+        parent.addSubview(control)
+      }
+    }
+  }
+
   /// Updates the internal spacing inside gameContainerView based on layout mode.
   /// In landscape there is less vertical space, so spacing adjusts to give pointStack more room.
   func updateGameContainerHeights(for mode: LayoutMode) {
+    if mode == .compactWide { return }
+    NSLayoutConstraint.activate(gameTableConstraints)
+    let usesExpandedRows = mode != .compact && mode != .compactWide && !isCrapless
+    preferredBetRowHeightConstraint?.constant =
+      LayoutMetrics(usesRegularMetrics: usesExpandedRows).plainControlHeight
+
+    minimumBetRowHeightConstraint?.constant = mode == .compactWide ? 40 : 55
+    if mode == .compactWide { preferredBetRowHeightConstraint?.constant = 40 }
+    if mode == .regularWide || mode == .compactWide {
+      NSLayoutConstraint.deactivate(standardBetRowConstraints)
+      NSLayoutConstraint.activate(wideBetRowConstraints)
+    } else {
+      NSLayoutConstraint.deactivate(wideBetRowConstraints)
+      NSLayoutConstraint.activate(standardBetRowConstraints)
+    }
+
     let spacing: CGFloat
     let pointStackSpacing: CGFloat  // Larger spacing for pointStack
 
     switch mode {
-    case .iPhonePortrait:
+    case .compactWide:
+      spacing = 3
+      pointStackSpacing = 8
+    case .compact:
       spacing = 4
       pointStackSpacing = 20  // More space between pointStack and controls
-    case .iPadPortrait:
+    case .regularTall:
       spacing = 12
       pointStackSpacing = 44  // More space between pointStack and controls
-    case .iPadLandscape:
-      spacing = 12
-      pointStackSpacing = 44
+    case .regularWide:
+      spacing = 4
+      pointStackSpacing = 28
     }
 
     // Standard: [0] point→come, [1] come→field, [2] field→pass row.
@@ -1313,6 +1440,7 @@ class CrapsGameplayViewController: UIViewController {
     flipDiceContainer.accessibilityIdentifier = "flipDiceContainer"
 
     view.addSubview(flipDiceContainer)
+    flipDiceContainer.alignWithChipStack(bankroll: balanceView, chips: chipSelector)
 
     // Constraints will be activated in applyLayout()
 
@@ -1385,6 +1513,7 @@ class CrapsGameplayViewController: UIViewController {
 
     // Create scroll view with paging enabled
     betsScrollView = UIScrollView()
+    betsScrollView.accessibilityIdentifier = "crapsSideBets"
     betsScrollView.translatesAutoresizingMaskIntoConstraints = false
     betsScrollView.isPagingEnabled = true
     betsScrollView.showsHorizontalScrollIndicator = false
@@ -1431,7 +1560,6 @@ class CrapsGameplayViewController: UIViewController {
     let currentSettings = (
       hardways: settings.hardwaysEnabled, makeEm: settings.makeEmEnabled, horn: settings.hornEnabled
     )
-    let settingsChanged = previousBonusBetSettings.map { $0 != currentSettings } ?? true
 
     // Update previous settings
     previousBonusBetSettings = currentSettings
@@ -1452,16 +1580,11 @@ class CrapsGameplayViewController: UIViewController {
       subview.removeFromSuperview()
     }
 
-    // Clear references
-    hardwayView = nil
-    makeEmView = nil
-    hornView = nil
-
     var betViews: [UIView] = []
 
     // Add enabled bonus bet views in the correct order: hardways, make em, horn, actions
     if settings.hardwaysEnabled {
-      let hardway = createBetView(
+      let hardway = hardwayView ?? createBetView(
         title: "Hardways",
         controls: [
           (dieValue1: 3, dieValue2: 3, odds: "9:1"),
@@ -1471,16 +1594,20 @@ class CrapsGameplayViewController: UIViewController {
         ], isPerpetual: true, betType: .hardway)
       hardwayView = hardway
       betViews.append(hardway)
+    } else {
+      hardwayView = nil
     }
 
     if settings.makeEmEnabled {
-      let makeEm = createMakeEmView()
+      let makeEm = makeEmView ?? createMakeEmView()
       makeEmView = makeEm
       betViews.append(makeEm)
+    } else {
+      makeEmView = nil
     }
 
     if settings.hornEnabled {
-      let horn = createBetView(
+      let horn = hornView ?? createBetView(
         title: "Horn",
         controls: [
           (dieValue1: 1, dieValue2: 1, odds: "30:1"),  // Snake eyes
@@ -1490,16 +1617,15 @@ class CrapsGameplayViewController: UIViewController {
         ], isPerpetual: false, betType: .horn)
       hornView = horn
       betViews.append(horn)
+    } else {
+      hornView = nil
     }
-
-    // Separate actions view (always visible in landscape, included in scroll for other modes)
-    var actionsViewSeparate: UIView? = nil
 
     var constraints: [NSLayoutConstraint] = []
 
     switch layoutMode {
-    case .iPhonePortrait:
-      // iPhone: Use scroll view with horizontal paging
+    case .compact, .compactWide:
+      // Compact: use horizontal paging
       betsScrollView.isHidden = false
       pageControl.isHidden = false
 
@@ -1541,8 +1667,8 @@ class CrapsGameplayViewController: UIViewController {
         previousPage = page
       }
 
-    case .iPadPortrait:
-      // iPad Portrait: 2x2 grid - Top row: Hardways + Make Em, Bottom row: Horn + Actions
+    case .regularTall:
+      // Regular tall: 2x2 grid - Top row: Hardways + Make Em, Bottom row: Horn + Actions
       betsScrollView.isHidden = true
       pageControl.isHidden = true
 
@@ -1598,55 +1724,15 @@ class CrapsGameplayViewController: UIViewController {
         gridStack.bottomAnchor.constraint(equalTo: betsContainerView.bottomAnchor),
       ])
 
-    case .iPadLandscape:
-      // iPad Landscape: Vertical column with Make Em and Actions side-by-side at bottom
+    case .regularWide:
       betsScrollView.isHidden = true
       pageControl.isHidden = true
 
-      // NO actions in landscape scroll (will be placed separately)
-      actionsViewSeparate = nil
-
-      // Build vertical column views
-      var columnViews: [UIView] = []
-
-      // Add in order: Hardways first
-      if let hardway = hardwayView {
-        columnViews.append(hardway)
-      }
-
-      // Then Horn
-      if let horn = hornView {
-        columnViews.append(horn)
-      }
-
-      // Build horizontal stack for Make Em and Actions
-      var bottomHorizontalViews: [UIView] = []
-
-      // Add Make Em on the left
-      if let makeEm = makeEmView {
-        bottomHorizontalViews.append(makeEm)
-      }
-
-      // Add Actions on the right
-      bottomHorizontalViews.append(actionsView)
-
-      // Create horizontal stack for Make Em and Actions
-      let makeEmActionsStack = UIStackView(arrangedSubviews: bottomHorizontalViews)
-      makeEmActionsStack.translatesAutoresizingMaskIntoConstraints = false
-      makeEmActionsStack.axis = .horizontal
-      makeEmActionsStack.distribution = .fillEqually
-      makeEmActionsStack.spacing = 16
-      makeEmActionsStack.alignment = .fill
-
-      // Add the horizontal stack to column views
-      columnViews.append(makeEmActionsStack)
-
-      // Create single vertical stack with all items
-      let columnStack = UIStackView(arrangedSubviews: columnViews)
+      let columnStack = UIStackView(arrangedSubviews: betViews + [actionsView])
       columnStack.translatesAutoresizingMaskIntoConstraints = false
       columnStack.axis = .vertical
       columnStack.distribution = .fillEqually
-      columnStack.spacing = 16
+      columnStack.spacing = 8
       columnStack.alignment = .fill
 
       betsContainerView.addSubview(columnStack)
@@ -1663,8 +1749,7 @@ class CrapsGameplayViewController: UIViewController {
     NSLayoutConstraint.activate(constraints)
     activeBetViewConstraints = constraints
 
-    // Force layout update
-    view.layoutIfNeeded()
+    view.setNeedsLayout()
   }
 
   private func createBetView(
@@ -1695,6 +1780,7 @@ class CrapsGameplayViewController: UIViewController {
         dieValue1: controlInfo.dieValue1, dieValue2: controlInfo.dieValue2, odds: controlInfo.odds,
         hidesOddsWhileBetting: betType == .horn)
       control.translatesAutoresizingMaskIntoConstraints = false
+      CrapsControlOutline.apply(to: control)
       control.isPerpetualBet = isPerpetual
       control.getSelectedChipValue = { [weak self] in
         return self?.selectedChipValue ?? 1
@@ -1740,6 +1826,7 @@ class CrapsGameplayViewController: UIViewController {
 
       let anyHornControl = AnyHornControl()
       anyHornControl.translatesAutoresizingMaskIntoConstraints = false
+      CrapsControlOutline.apply(to: anyHornControl)
       anyHornControl.winningsAnimationDirection = .leading
       anyHornControl.getSelectedChipValue = { [weak self] in
         return self?.selectedChipValue ?? 1
@@ -1842,6 +1929,7 @@ class CrapsGameplayViewController: UIViewController {
       odds: "34:1"
     )
     makeEmSmallControl.translatesAutoresizingMaskIntoConstraints = false
+    CrapsControlOutline.apply(to: makeEmSmallControl)
     makeEmSmallControl.winningsAnimationDirection = .leading  // Animate winnings to the leading edge
     makeEmSmallControl.getSelectedChipValue = { [weak self] in
       return self?.selectedChipValue ?? 1
@@ -1873,6 +1961,7 @@ class CrapsGameplayViewController: UIViewController {
 
     let makeEmAllControl = MakeEmAllControl()
     makeEmAllControl.translatesAutoresizingMaskIntoConstraints = false
+    CrapsControlOutline.apply(to: makeEmAllControl)
     makeEmAllControl.winningsAnimationDirection = .leading
     makeEmAllControl.getSelectedChipValue = { [weak self] in
       return self?.selectedChipValue ?? 1
@@ -1906,6 +1995,7 @@ class CrapsGameplayViewController: UIViewController {
       odds: "34:1"
     )
     makeEmTallControl.translatesAutoresizingMaskIntoConstraints = false
+    CrapsControlOutline.apply(to: makeEmTallControl)
     makeEmTallControl.winningsAnimationDirection = .leading  // Animate winnings to the leading edge
     makeEmTallControl.getSelectedChipValue = { [weak self] in
       return self?.selectedChipValue ?? 1
@@ -1986,8 +2076,7 @@ class CrapsGameplayViewController: UIViewController {
     toggleBetsButton.backgroundColor = HardwayColors.green
     toggleBetsButton.setTitleColor(.white, for: .normal)
     toggleBetsButton.layer.cornerRadius = 16
-    toggleBetsButton.layer.borderWidth = 1.5
-    toggleBetsButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
+    CrapsControlOutline.apply(to: toggleBetsButton)
     toggleBetsButton.tag = 1001  // Tag to identify button later
     toggleBetsButton.addTarget(self, action: #selector(toggleBetsTapped), for: .touchUpInside)
 
@@ -1997,10 +2086,9 @@ class CrapsGameplayViewController: UIViewController {
     collectBetsButton.setTitle("Collect Bets", for: .normal)
     collectBetsButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
     collectBetsButton.backgroundColor = HardwayColors.surfaceGray
-    collectBetsButton.setTitleColor(.white, for: .normal)
+    collectBetsButton.setTitleColor(HardwayColors.primaryText, for: .normal)
     collectBetsButton.layer.cornerRadius = 16
-    collectBetsButton.layer.borderWidth = 1.5
-    collectBetsButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
+    CrapsControlOutline.apply(to: collectBetsButton)
     collectBetsButton.addTarget(self, action: #selector(collectBetsTapped), for: .touchUpInside)
 
     // Create horizontal stack for top buttons
@@ -2016,10 +2104,9 @@ class CrapsGameplayViewController: UIViewController {
     refreshBankrollButton.setTitle("Hit the ATM", for: .normal)
     refreshBankrollButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
     refreshBankrollButton.backgroundColor = HardwayColors.surfaceGray
-    refreshBankrollButton.setTitleColor(.white, for: .normal)
+    refreshBankrollButton.setTitleColor(HardwayColors.primaryText, for: .normal)
     refreshBankrollButton.layer.cornerRadius = 16
-    refreshBankrollButton.layer.borderWidth = 1.5
-    refreshBankrollButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
+    CrapsControlOutline.apply(to: refreshBankrollButton)
     ATMWithdrawalPresenter.configureButton(refreshBankrollButton) { [weak self] amount in
       self?.hitATM(amount: amount)
     }
@@ -2038,10 +2125,9 @@ class CrapsGameplayViewController: UIViewController {
     placeAcrossButton.titleLabel?.minimumScaleFactor = 0.72
     placeAcrossButton.titleLabel?.textAlignment = .center
     placeAcrossButton.backgroundColor = HardwayColors.surfaceGray
-    placeAcrossButton.setTitleColor(.white, for: .normal)
+    placeAcrossButton.setTitleColor(HardwayColors.primaryText, for: .normal)
     placeAcrossButton.layer.cornerRadius = 16
-    placeAcrossButton.layer.borderWidth = 1.5
-    placeAcrossButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
+    CrapsControlOutline.apply(to: placeAcrossButton)
     placeAcrossButton.tag = 1002
     placeAcrossButton.accessibilityIdentifier = "placeAcrossButton"
     placeAcrossButton.isEnabled = betsAreOn
@@ -2205,8 +2291,7 @@ class CrapsGameplayViewController: UIViewController {
       let chipView = SmallBetChip()
       chipView.amount = betAmount
       chipView.translatesAutoresizingMaskIntoConstraints = true
-      let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-      let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+      let chipSize = layoutMetrics.smallChipSize
       chipView.frame = CGRect(x: 0, y: 0, width: chipSize, height: chipSize)
       chipView.isHidden = false
       view.addSubview(chipView)
@@ -2435,9 +2520,7 @@ class CrapsGameplayViewController: UIViewController {
     chipView.amount = betAmount
     chipView.translatesAutoresizingMaskIntoConstraints = true
 
-    // Match SmallBetChip's scaling behavior - 25% larger on iPad
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+    let chipSize = layoutMetrics.smallChipSize
     chipView.frame = CGRect(x: 0, y: 0, width: chipSize, height: chipSize)
     chipView.isHidden = false
     view.addSubview(chipView)
@@ -3047,7 +3130,7 @@ class CrapsGameplayViewController: UIViewController {
     let chipSide: CGFloat =
       side > 1
       ? side
-      : (UIDevice.current.userInterfaceIdiom == .pad ? 30 * 1.25 : 30)
+      : layoutMetrics.smallChipSize
 
     let chipView = SmallBetChip()
     chipView.amount = betAmount
@@ -3733,9 +3816,7 @@ class CrapsGameplayViewController: UIViewController {
     let betChip = SmallBetChip()
     betChip.translatesAutoresizingMaskIntoConstraints = true
 
-    // Match SmallBetChip's scaling behavior - 25% larger on iPad
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+    let chipSize = layoutMetrics.smallChipSize
     betChip.frame = CGRect(x: 0, y: 0, width: chipSize, height: chipSize)
     betChip.amount = betAmount
     betChip.isHidden = false
@@ -4160,8 +4241,7 @@ class CrapsGameplayViewController: UIViewController {
     let chipView = SmallBetChip()
     chipView.amount = amount
     chipView.translatesAutoresizingMaskIntoConstraints = true
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+    let chipSize = layoutMetrics.smallChipSize
     chipView.frame = CGRect(x: 0, y: 0, width: chipSize, height: chipSize)
     chipView.isHidden = false
     view.addSubview(chipView)
@@ -4383,10 +4463,12 @@ class CrapsGameplayViewController: UIViewController {
           // Bets are ON - show green button
           toggleButton.setTitle("Bets are ON", for: .normal)
           toggleButton.backgroundColor = HardwayColors.green
+          toggleButton.setTitleColor(.white, for: .normal)
         } else {
           // Bets are OFF - show gray button
           toggleButton.setTitle("Bets are OFF", for: .normal)
           toggleButton.backgroundColor = HardwayColors.surfaceGray
+          toggleButton.setTitleColor(HardwayColors.primaryText, for: .normal)
         }
       }
       if let acrossButton = findButtonWithTag(1002, in: actionsView) {
@@ -4686,7 +4768,7 @@ extension CrapsGameplayViewController: UIScrollViewDelegate {
     guard let pageControl = pageControl else { return }
 
     let pageWidth = scrollView.bounds.width
-    guard pageWidth > 0 else { return }  // Prevent division by zero
+    guard pageWidth > 0, pageWidth == lastBetPageWidth else { return }
 
     let currentPage = Int((scrollView.contentOffset.x + pageWidth / 2) / pageWidth)
     pageControl.currentPage = currentPage

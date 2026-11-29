@@ -43,9 +43,16 @@ class MPSmallBetChip: UIView, BetChipViewProtocol {
     }()
 
     private let normalBackgroundColor = HardwayColors.betGray
-    private let lockedBackgroundColor: UIColor = {
-        return HardwayColors.betGray.darker(by: 6.0)
-    }()
+    private let lockedBackgroundColor = HardwayColors.adaptive(
+        .wagerChipLockedFace, dark: UIColor(white: 76 / 255, alpha: 1).darker(by: 6.0))
+    private var isLocked = false
+
+    private func refreshAppearance() {
+        backgroundColor = isLocked ? lockedBackgroundColor : normalBackgroundColor
+        amountLabel.textColor = style.textColor
+        layer.borderColor = style.strokeColor.resolvedColor(with: traitCollection).cgColor
+        layer.shadowOpacity = traitCollection.userInterfaceStyle == .light ? 0.12 : 0.25
+    }
 
     // MARK: - CADisplayLink animation state
     private var displayLink: CADisplayLink?
@@ -56,8 +63,7 @@ class MPSmallBetChip: UIView, BetChipViewProtocol {
 
     var style: MPSmallBetChipStyle {
         didSet {
-            amountLabel.textColor = style.textColor
-            layer.borderColor = style.strokeColor.cgColor
+            refreshAppearance()
         }
     }
 
@@ -70,7 +76,8 @@ class MPSmallBetChip: UIView, BetChipViewProtocol {
     }
 
     func setLocked(_ locked: Bool) {
-        backgroundColor = locked ? lockedBackgroundColor : normalBackgroundColor
+        isLocked = locked
+        refreshAppearance()
     }
 
     init(style: MPSmallBetChipStyle) {
@@ -83,39 +90,51 @@ class MPSmallBetChip: UIView, BetChipViewProtocol {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var sizeConstraints: [NSLayoutConstraint] = []
+
     private func setupView() {
-        let baseHeight: CGFloat = 30
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let height: CGFloat = isIPad ? baseHeight * 1.25 : baseHeight
+        let height = layoutMetrics.smallChipSize
 
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = HardwayColors.betGray
-
-        amountLabel.textColor = style.textColor
-        layer.borderColor = style.strokeColor.cgColor
+        refreshAppearance()
         layer.borderWidth = 2
 
         alpha = 1.0
         isOpaque = true
 
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.25
-        layer.shadowRadius = isIPad ? 5 * 1.25 : 5
-        layer.shadowOffset = CGSize(width: 0, height: isIPad ? 3 * 1.25 : 3)
-
-        amountLabel.font = .systemFont(ofSize: isIPad ? 12 * 1.25 : 12, weight: .semibold)
 
         isHidden = true
 
         addSubview(amountLabel)
 
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: height),
-            heightAnchor.constraint(equalToConstant: height),
+        let widthConstraint = widthAnchor.constraint(equalToConstant: height)
+        let heightConstraint = heightAnchor.constraint(equalToConstant: height)
+        sizeConstraints = [widthConstraint, heightConstraint]
 
+        NSLayoutConstraint.activate([
+            widthConstraint,
+            heightConstraint,
             amountLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             amountLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (chip: MPSmallBetChip, _: UITraitCollection) in
+            chip.refreshAppearance()
+        }
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.applyLayoutMetrics(metrics)
+        }
+    }
+
+    private func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        for constraint in sizeConstraints {
+            constraint.constant = metrics.smallChipSize
+        }
+        layer.shadowRadius = metrics.smallChipShadowRadius
+        layer.shadowOffset = CGSize(width: 0, height: metrics.smallChipShadowOffset)
+        amountLabel.font = .systemFont(ofSize: metrics.smallChipFontSize, weight: .semibold)
     }
 
     override func layoutSubviews() {

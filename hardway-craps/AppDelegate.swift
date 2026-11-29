@@ -22,6 +22,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    // Keep phone rotation scoped to the craps table; iPad retains all orientations.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        if window?.traitCollection.userInterfaceIdiom == .pad { return .all }
+        let navigation = window?.rootViewController as? UINavigationController
+        return navigation?.topViewController is CrapsGameplayViewController ? .allButUpsideDown : .portrait
+    }
+
     // MARK: UISceneSession Lifecycle
 
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {

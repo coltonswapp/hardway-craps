@@ -19,10 +19,9 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     private var initialBalance: Int = AppSettingsViewController.startingBankroll
 
     private let dealerHandView = DealerHandView()
-    private let playerHandView = PlayerHandView()
-    /// Additional hand views created when the player splits (or re-splits). Does not include
-    /// the primary `playerHandView`. Index N in this array corresponds to playerHands[N+1].
-    private var splitHandViews: [PlayerHandView] = []
+    private let playerHandView = CompactPlayerHandView()
+    /// All additional starting and split hands, in play order. The primary view is separate.
+    private var splitHandViews: [CompactPlayerHandView] = []
 
     // Action buttons
     private let standButton = ActionButton(title: "Stand")
@@ -34,15 +33,35 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     private var readyButton: UIButton!
     private var bonusStackView: UIStackView!
     private var bonusStackHeightConstraint: NSLayoutConstraint!
-    private var bonusBetControls: [BonusBetControl] = []
+    private var bonusControlsBySpot: [[BonusBetControl]] = [[], []]
+    private var bonusSpotByControl: [ObjectIdentifier: Int] = [:]
+    private var selectedBettingSpot = 0
+    private var bonusBetControls: [BonusBetControl] { bonusControlsBySpot.flatMap { $0 } }
+
     private let deckView = DeckView()
     private var cutCardView: PlayingCardView? // Visible cut card when dealt
 
     // Hands scroll view for split support
     private var handsScrollView: UIScrollView!
     private var handsContentStackView: UIStackView!
-    private var handsPageControl: UIPageControl!
     private var playerHandWidthConstraint: NSLayoutConstraint!
+
+    private var handsLeadingConstraint: NSLayoutConstraint!
+    private var startingHandCount: Int { settingsManager.currentSettings.startingHandCount }
+    private var roundHandViews: [CompactPlayerHandView] = []
+    private var roundStartingSpots: [Int] = []
+    private var roundPrimaryHand: CompactPlayerHandView { roundHandViews.first ?? playerHandView }
+    private var startingHandViews: [CompactPlayerHandView] = []
+    private var isPerformingAction = false
+    private var isSettlingRound = false
+    private var roundSettled = false
+    private var roundID = UUID()
+    private var roundWagerTotal = 0
+    private var completedHandAnnouncements: Set<UUID> = []
+    private var blackjackAnnouncements: Set<UUID> = []
+    private var manuallyClearedSpots: Set<Int> = []
+    private var insuranceBets: [Int: Int] = [:]
+    private var rebetUnavailable = false
 
     // MARK: - Managers
 
@@ -92,7 +111,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         set { gameStateManager.setPlayerBusted(newValue) }
     }
 
-    private var isSplit: Bool { gameStateManager.isSplit }
+    private var hasMultipleHands: Bool { gameStateManager.hasMultipleHands }
     private var activeHandIndex: Int {
         get { gameStateManager.activeHandIndex }
         set { gameStateManager.setActiveHandIndex(newValue) }
@@ -101,15 +120,15 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
     // MARK: - Active-hand helpers
 
-    /// All player hand views in play order. Index 0 is the primary, indices 1+ are split siblings.
-    private var allPlayerHandViews: [PlayerHandView] {
-        return [playerHandView] + splitHandViews
+    /// Player hand views in the same play order as the state manager.
+    private var allCompactPlayerHandViews: [CompactPlayerHandView] {
+        return roundHandViews.isEmpty ? startingHandViews : roundHandViews
     }
 
     /// The hand view currently receiving player actions.
-    private var activeHandView: PlayerHandView {
+    private var activeHandView: CompactPlayerHandView {
         let idx = activeHandIndex
-        let views = allPlayerHandViews
+        let views = allCompactPlayerHandViews
         guard idx >= 0 && idx < views.count else { return playerHandView }
         return views[idx]
     }
@@ -119,11 +138,12 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         return gameStateManager.playerHand(at: activeHandIndex)
     }
 
-    /// Label for instruction messages: "First hand", "Second hand", ...
-    private static let handOrdinalLabels = ["First", "Second", "Third", "Fourth"]
     private func handLabel(at index: Int) -> String {
-        guard index >= 0 && index < Self.handOrdinalLabels.count else { return "Hand \(index + 1)" }
-        return "\(Self.handOrdinalLabels[index]) hand"
+        guard let hand = gameStateManager.playerHand(at: index) else { return "Hand \(index + 1)" }
+        let group = hand.startingHandIndex
+        let siblings = playerHands.enumerated().filter { $0.element.startingHandIndex == group }
+        let suffix = siblings.count > 1 ? String(UnicodeScalar(65 + (siblings.firstIndex { $0.offset == index } ?? 0))!) : ""
+        return "Hand \(group + 1)\(suffix)"
     }
 
     // MARK: - Bet Computed Properties (for backward compatibility)
@@ -211,9 +231,12 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
 
     /// Spacing between split hands when displayed side by side
-    private let handSpacing: CGFloat = 24
-    /// Width per hand when split - fits 4-6 cards, allows scroll when content overflows
-    private let splitHandWidth: CGFloat = 280
+    private let handSpacing: CGFloat = 16
+    /// Match multiplayer hand widths; scroll rather than shrinking cards on narrow screens.
+    private var cardSizeMultiplier: CGFloat {
+        CGFloat((settingsManager.currentSettings.cardSize ?? (traitCollection.userInterfaceIdiom == .pad ? .medium : .small)).multiplier)
+    }
+    private var splitHandWidth: CGFloat { (layoutMetrics.usesRegularMetrics ? 225 : 180) * cardSizeMultiplier }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -269,7 +292,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // Set the initial balance now that balanceView is created
         balance = initialBalance
 
-        setupPlayerHandView()
+        setupCompactPlayerHandView()
         setupActionButtons()
 
         // Apply loaded settings to UI
@@ -291,6 +314,31 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard handsLeadingConstraint != nil else { return }
+        updateBonusStackVisibility()
+        let handCount = handsContentStackView.arrangedSubviews.count
+        let viewportWidth = handsScrollView.bounds.width
+        guard viewportWidth > 0 else { return }
+        // Let the two normal spots fit without manufacturing overflow from padding.
+        let minimumWidth = 160 * cardSizeMultiplier
+        let handWidth = max(minimumWidth, min(splitHandWidth, (viewportWidth - 56) / CGFloat(min(2, max(1, handCount)))))
+        dealerHandView.setDisplaySizeMultiplier(cardSizeMultiplier)
+        allCompactPlayerHandViews.forEach { $0.setDisplaySizeMultiplier(cardSizeMultiplier) }
+        for hand in handsContentStackView.arrangedSubviews {
+            for constraint in hand.constraints where constraint.firstItem === hand && constraint.firstAttribute == .width && constraint.secondItem == nil {
+                if abs(constraint.constant - handWidth) > 0.5 { constraint.constant = handWidth }
+            }
+        }
+        let contentWidth = CGFloat(handCount) * handWidth + CGFloat(max(0, handCount - 1)) * handSpacing
+        let inset = max(12, (viewportWidth - contentWidth) / 2)
+        if abs(handsLeadingConstraint.constant - inset) > 0.5 { handsLeadingConstraint.constant = inset }
+        let needsScrolling = contentWidth + 24 > viewportWidth + 0.5
+        handsScrollView.isScrollEnabled = needsScrolling
+        handsScrollView.alwaysBounceHorizontal = false
+        handsScrollView.showsHorizontalScrollIndicator = needsScrolling
+        if !needsScrolling && abs(handsScrollView.contentOffset.x) > 0.5 {
+            handsScrollView.setContentOffset(.zero, animated: false)
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -473,7 +521,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         )
         minSpacingFromDealer.priority = .defaultLow
 
-        bonusStackHeightConstraint = bonusStackView.heightAnchor.constraint(equalToConstant: 55)
+        bonusStackHeightConstraint = bonusStackView.heightAnchor.constraint(equalToConstant: layoutMetrics.plainControlHeight)
 
         NSLayoutConstraint.activate([
             bonusStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
@@ -487,20 +535,20 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         setupBonusBetControls()
     }
 
-    private func setupPlayerHandView() {
+    private func setupCompactPlayerHandView() {
         // Create the scroll view for hands
         handsScrollView = UIScrollView()
         handsScrollView.translatesAutoresizingMaskIntoConstraints = false
         handsScrollView.showsHorizontalScrollIndicator = true  // Show when content overflows (many cards)
         handsScrollView.showsVerticalScrollIndicator = false
         handsScrollView.alwaysBounceVertical = false
-        handsScrollView.alwaysBounceHorizontal = true
+        handsScrollView.alwaysBounceHorizontal = false
         handsScrollView.bounces = true
         handsScrollView.isDirectionalLockEnabled = true
         handsScrollView.contentInsetAdjustmentBehavior = .never
-        handsScrollView.isScrollEnabled = false  // Enabled when split
+        handsScrollView.isScrollEnabled = false
+        handsScrollView.clipsToBounds = false
         view.addSubview(handsScrollView)
-        
         handsContentStackView = UIStackView()
         handsContentStackView.translatesAutoresizingMaskIntoConstraints = false
         handsContentStackView.axis = .horizontal
@@ -517,15 +565,15 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // the primary is also the active hand.
         playerHandView.onTap = { [weak self] in
             guard let self = self else { return }
-            guard self.gamePhase == .playerTurn, self.activeHandIndex == 0 else { return }
+            guard self.gamePhase == .playerTurn, self.activeHandView === self.playerHandView else { return }
             self.playerHitTapped()
         }
 
         // Tapping the primary hand is allowed only when it's the active hand and not complete.
         playerHandView.canTap = { [weak self] in
             guard let self = self else { return false }
-            guard self.gamePhase == .playerTurn, self.activeHandIndex == 0 else { return false }
-            guard let state = self.gameStateManager.playerHand(at: 0) else { return false }
+            guard self.gamePhase == .playerTurn, self.activeHandView === self.playerHandView else { return false }
+            guard !self.isPerformingAction, let state = self.activePlayerHand else { return false }
             return !state.isComplete
         }
 
@@ -535,26 +583,12 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // Set lower compression resistance on playerHandView so it compresses before balanceView
         playerHandView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-        // Set a minimum height for normal size (approximately 200pt for cards + bet control)
-        let minimumHeight: CGFloat = 200
+        playerHandWidthConstraint = playerHandView.widthAnchor.constraint(equalToConstant: splitHandWidth)
 
-        // Create and configure page control
-        handsPageControl = UIPageControl()
-        handsPageControl.translatesAutoresizingMaskIntoConstraints = false
-        handsPageControl.numberOfPages = 2
-        handsPageControl.currentPage = 0
-        handsPageControl.isHidden = true // Hidden initially, shown when split
-        // Read-only indicator: player cannot switch hands by tapping dots — sequential play only.
-        handsPageControl.isUserInteractionEnabled = false
-        handsPageControl.pageIndicatorTintColor = .white.withAlphaComponent(0.3)
-        handsPageControl.currentPageIndicatorTintColor = .white
-        view.addSubview(handsPageControl)
-
-        playerHandWidthConstraint = playerHandView.widthAnchor.constraint(equalTo: handsScrollView.widthAnchor)
-
+        handsLeadingConstraint = handsContentStackView.leadingAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.leadingAnchor, constant: 20)
         NSLayoutConstraint.activate([
             // Scroll view constraints - edge to edge for better split hand visibility
-            handsScrollView.topAnchor.constraint(equalTo: bonusStackView.bottomAnchor, constant: 16),
+            handsScrollView.topAnchor.constraint(equalTo: bonusStackView.bottomAnchor, constant: 32),
             handsScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             handsScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             handsScrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -24),
@@ -562,26 +596,27 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             // Content stack view: pin to content layout guide (content size = stack width when split)
             handsContentStackView.topAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.topAnchor),
             handsContentStackView.bottomAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.bottomAnchor),
-            handsContentStackView.leadingAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.leadingAnchor),
-            handsContentStackView.trailingAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.trailingAnchor),
+            handsLeadingConstraint,
+            handsContentStackView.trailingAnchor.constraint(equalTo: handsScrollView.contentLayoutGuide.trailingAnchor, constant: -20),
             handsContentStackView.heightAnchor.constraint(equalTo: handsScrollView.frameLayoutGuide.heightAnchor),
 
-            // Page control constraints - positioned at bottom of scroll view
-            handsPageControl.centerXAnchor.constraint(equalTo: handsScrollView.centerXAnchor),
-            handsPageControl.topAnchor.constraint(equalTo: handsScrollView.bottomAnchor, constant: 0),
             playerHandWidthConstraint
         ])
+        playerHandView.handView.showsEmptyPlaceholders = false
+        startingHandViews = [playerHandView]
+        rebuildStartingHands(count: startingHandCount)
     }
     
     private func configurePlayerHandBetControl(_ betControl: PlainControl) {
         betControl.getSelectedChipValue = { [weak self] in
-            return self?.selectedChipValue ?? 1
+            guard let self = self, self.gamePhase == .waitingForBet || self.gamePhase == .readyToDeal else { return 0 }
+            return self.selectedChipValue
         }
         betControl.getBalance = { [weak self] in
             return self?.balance ?? 200
         }
-        betControl.onBetPlaced = { [weak self] amount in
-            guard let self = self else { return }
+        betControl.onBetPlaced = { [weak self, weak betControl] amount in
+            guard let self = self, let betControl = betControl else { return }
             // Prevent bet addition once hand has begun
             let canPlaceBet = self.gamePhase == .waitingForBet || self.gamePhase == .readyToDeal
             if !canPlaceBet {
@@ -590,6 +625,8 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                 HapticsHelper.lightHaptic()
                 return
             }
+            self.rebetUnavailable = false
+            if let spot = self.startingHandViews.firstIndex(where: { $0.betControl === betControl }) { self.showSideBets(for: spot) }
             self.balance -= amount
             self.trackBet(amount: amount, isMainBet: true)
             self.checkBetStatus()
@@ -597,9 +634,15 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             // Dismiss place bet tip once user places their first bet (with 1 second delay)
             NNTipManager.shared.dismissTip(BlackjackTips.placeBetTip, afterDelay: 1.0)
         }
-        betControl.onBetRemoved = { [weak self] amount in
-            guard let self = self else { return }
+        betControl.onBetRemoved = { [weak self, weak betControl] amount in
+            guard let self = self, let betControl = betControl else { return }
             self.balance += amount
+            if self.gamePhase == .gameOver, betControl.betAmount == 0,
+               let handIndex = self.allCompactPlayerHandViews.firstIndex(where: { $0.betControl === betControl }),
+               let state = self.gameStateManager.playerHand(at: handIndex) {
+                self.manuallyClearedSpots.insert(state.startingHandIndex)
+            }
+            if betControl.betAmount == 0, let spot = self.startingHandViews.firstIndex(where: { $0.betControl === betControl }) { self.refundSideBets(for: spot) }
             self.checkBetStatus()
 
             // Dismiss drag chip tip once user removes a bet
@@ -614,49 +657,82 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         betControl.canRemoveBet = { [weak self] in
             // Bet cannot be removed once hand has begun
             guard let self = self else { return true }
-            return self.gamePhase == .waitingForBet || self.gamePhase == .readyToDeal
+            return self.gamePhase == .waitingForBet || self.gamePhase == .readyToDeal || (self.gamePhase == .gameOver && !self.isSettlingRound)
         }
     }
     
     
-    /// Remove every additional split hand view from the scroll stack and our tracking array.
-    /// Does not touch the primary playerHandView.
-    private func removeAllSplitHandViews() {
-        for view in splitHandViews {
-            handsContentStackView.removeArrangedSubview(view)
-            view.removeFromSuperview()
+    private func wireHand(_ hand: CompactPlayerHandView) {
+        hand.setTotalsHidden(!showTotals)
+        hand.handView.showsEmptyPlaceholders = false
+        configurePlayerHandBetControl(hand.betControl)
+        hand.onTap = { [weak self, weak hand] in
+            guard let self = self, let hand = hand, self.activeHandView === hand else { return }
+            self.playerHitTapped()
         }
-        splitHandViews.removeAll()
+        hand.canTap = { [weak self, weak hand] in
+            guard let self = self, let hand = hand else { return false }
+            return self.gamePhase == .playerTurn && !self.isPerformingAction && self.activeHandView === hand && self.activePlayerHand?.isComplete == false
+        }
     }
 
-    private func restoreSingleHandLayout(animated: Bool = false) {
-        playerHandWidthConstraint.isActive = false
-        playerHandWidthConstraint = playerHandView.widthAnchor.constraint(equalTo: handsScrollView.widthAnchor)
-        playerHandWidthConstraint.isActive = true
+    private func rebuildStartingHands(count: Int) {
+        while startingHandViews.count > count {
+            let hand = startingHandViews.removeLast()
+            balance += hand.betControl.betAmount
+            hand.betControl.betAmount = 0
+            handsContentStackView.removeArrangedSubview(hand)
+            hand.removeFromSuperview()
+        }
+        while startingHandViews.count < count {
+            let hand = CompactPlayerHandView()
+            hand.translatesAutoresizingMaskIntoConstraints = false
+            hand.widthAnchor.constraint(equalToConstant: splitHandWidth).isActive = true
+            wireHand(hand)
+            startingHandViews.append(hand)
+            handsContentStackView.addArrangedSubview(hand)
+        }
+        splitHandViews = Array(startingHandViews.dropFirst())
+        for (index, hand) in startingHandViews.enumerated() {
+            hand.configureTableSpot(title: "Hand \(index + 1)")
+            hand.betControl.accessibilityIdentifier = "blackjackBet\(index + 1)"
+            hand.betControl.accessibilityLabel = "Hand \(index + 1) bet"
+            hand.setActive(false, animated: false)
+        }
+        handsScrollView.setContentOffset(.zero, animated: false)
+        view.setNeedsLayout()
+    }
 
-        if animated {
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
-                self.view.layoutIfNeeded()
-            }
+    private func updateHandCaptions() {
+        guard playerHands.count == allCompactPlayerHandViews.count else { return }
+        for (index, hand) in allCompactPlayerHandViews.enumerated() {
+            let state = playerHands[index]
+            let status: String? = state.busted ? "Bust" : state.hasStood ? (state.hasDoubled ? "Doubled" : "Stand") : nil
+            hand.configureTableSpot(title: handLabel(at: index), status: status)
+            hand.setActive(gamePhase == .playerTurn && index == activeHandIndex && !isInsuranceAvailable)
         }
     }
 
     private func scrollToHand(_ handIndex: Int, animated: Bool) {
-        guard isSplit else {
+        view.layoutIfNeeded()
+        guard hasMultipleHands && handsScrollView.isScrollEnabled else {
             handsScrollView.setContentOffset(.zero, animated: animated)
             return
         }
-        // Center the target hand horizontally within the visible scroll view if possible.
-        let handPitch = splitHandWidth + handSpacing
-        let handLeading = CGFloat(handIndex) * handPitch
-        let targetX = handLeading - (handsScrollView.bounds.width - splitHandWidth) / 2
+        view.layoutIfNeeded()
+        guard allCompactPlayerHandViews.indices.contains(handIndex) else { return }
+        let hand = allCompactPlayerHandViews[handIndex]
+        let frame = handsScrollView.convert(hand.bounds, from: hand)
+        let targetX = frame.midX - handsScrollView.bounds.width / 2
         let maxX = max(0, handsScrollView.contentSize.width - handsScrollView.bounds.width)
-        let clampedX = max(0, min(targetX, maxX))
-        handsScrollView.setContentOffset(CGPoint(x: clampedX, y: 0), animated: animated)
+        handsScrollView.setContentOffset(CGPoint(x: max(0, min(targetX, maxX)), y: 0), animated: animated && !UIAccessibility.isReduceMotionEnabled)
     }
-    
+
     private func setupActionButtons() {
         // Stand button action
+        standButton.accessibilityIdentifier = "blackjackStand"
+        doubleButton.accessibilityIdentifier = "blackjackDouble"
+        splitButton.accessibilityIdentifier = "blackjackSplit"
         standButton.addTarget(self, action: #selector(playerStandTapped), for: .touchUpInside)
 
         // Double button action
@@ -668,10 +744,11 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // Set up New Hand button
         newHandButton = UIButton(type: .system)
         newHandButton.translatesAutoresizingMaskIntoConstraints = false
-        newHandButton.setTitle("New Hand", for: .normal)
+        newHandButton.setTitle("Next Hand", for: .normal)
+        newHandButton.accessibilityIdentifier = "blackjackNewRound"
         newHandButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         newHandButton.backgroundColor = HardwayColors.surfaceGray
-        newHandButton.setTitleColor(.white, for: .normal)
+        newHandButton.setTitleColor(HardwayColors.primaryText, for: .normal)
         newHandButton.layer.cornerRadius = 16
         newHandButton.layer.borderWidth = 1.5
         newHandButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
@@ -681,11 +758,12 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
         // Set up Ready button with subtitle label for insurance status
         readyButton = UIButton(type: .system)
+        readyButton.accessibilityIdentifier = "blackjackDeal"
         readyButton.translatesAutoresizingMaskIntoConstraints = false
         readyButton.setTitle("Ready?", for: .normal)
         readyButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         readyButton.backgroundColor = HardwayColors.surfaceGray
-        readyButton.setTitleColor(.white, for: .normal)
+        readyButton.setTitleColor(HardwayColors.primaryText, for: .normal)
         readyButton.layer.cornerRadius = 16
         readyButton.layer.borderWidth = 1.5
         readyButton.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
@@ -762,9 +840,9 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             splitButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             splitButton.centerYAnchor.constraint(equalTo: playerHandView.centerYAnchor, constant: 0),
             
-            // Insurance control positioned on left side (leading edge), opposite split button
-            insuranceControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            insuranceControl.centerYAnchor.constraint(equalTo: playerHandView.centerYAnchor, constant: 0)
+            // Keep insurance centered above the player cards, clear of both betting spots.
+            insuranceControl.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            insuranceControl.bottomAnchor.constraint(equalTo: playerHandView.handView.cardContainer.topAnchor, constant: -24)
         ])
 
         // Initially hide the Stand/Double stack
@@ -801,7 +879,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     
     private func updateConcurrentBets() {
         var concurrentCount = 0
-        if playerHandView.betControl.betAmount > 0 { concurrentCount += 1 }
+        concurrentCount += allCompactPlayerHandViews.filter { $0.betControl.betAmount > 0 }.count
         for control in bonusBetControls {
             if control.betAmount > 0 { concurrentCount += 1 }
         }
@@ -959,7 +1037,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         if NNTipManager.shared.shouldShowTip(BlackjackTips.tapToHitTip),
            !hasShownTapToHitTip,
            gamePhase == .playerTurn,
-           !isSplit {
+           !hasMultipleHands {
 
             hasShownTapToHitTip = true
 
@@ -1043,100 +1121,62 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func resetGame() {
-        // Reset all game state through manager
         gameStateManager.resetToWaitingForBet()
-        
-        // Remove any additional split hand views from the scroll view.
-        removeAllSplitHandViews()
-        restoreSingleHandLayout()
-
-        // Clear active-hand highlight
-        playerHandView.setActive(false, animated: false)
-
-        // Hide page control and disable scrolling
-        handsPageControl.isHidden = true
-        handsScrollView.isScrollEnabled = false
-
-        // Reset scroll view position
-        scrollToHand(0, animated: false)
-        
-        // Clear hands and reset deck
         dealerHandView.clearCards()
-        playerHandView.clearCards()
-        
-        // Reset counter for cards drawn but not yet dealt
+        allCompactPlayerHandViews.forEach { $0.clearCards() }
+        rebuildStartingHands(count: startingHandCount)
         cardsDrawnButNotDealt = 0
-        
-        // Reshuffle the deck
         createAndShuffleDeck()
-        // deckView.setCardCount is called by deckWasShuffled delegate method
-        
-        // Note: fixedHandType persists across hands until manually changed
-        
         updateInstructionMessage()
         checkBetStatus()
     }
-    
+
     @objc private func newHandTapped() {
-        guard gamePhase == .gameOver else { return }
-
-        // Clean up split hand if it exists before resetting
-        if isSplit {
-            cleanupSplitHand()
-        }
-
-        // Immediately change phase to prevent re-triggering discard animation
-        gameStateManager.resetToWaitingForBet()
-        // Reset dealing flags when starting a new hand
-        isDealingCards = false
-        isStartingDealingSequence = false
-        // Reset counter for cards drawn but not yet dealt
-        cardsDrawnButNotDealt = 0
-        updateControls()
-
-        // Update last balance before next hand
-        sessionManager.updateLastBalanceBeforeHand(balance)
-
-        // Discard cards to top left, then check bet status
+        guard gamePhase == .gameOver, !isSettlingRound, !isPerformingAction else { return }
+        HapticsHelper.lightHaptic()
+        isPerformingAction = true
+        newHandButton.isEnabled = false
         discardHandsToTopLeft { [weak self] in
             guard let self = self else { return }
-
-            // Don't reshuffle - continue drawing from existing deck
-            // It will auto-reshuffle when empty
-
-            // Apply rebet if enabled (only if no bet exists - if player won, bet stays on control)
+            for (index, hand) in self.allCompactPlayerHandViews.enumerated() where !self.startingHandViews.contains(where: { $0 === hand }) {
+                if let state = self.gameStateManager.playerHand(at: index), self.startingHandViews.indices.contains(state.startingHandIndex) {
+                    let control = self.startingHandViews[state.startingHandIndex].betControl
+                    control.setDirectBet(control.betAmount + hand.betControl.betAmount)
+                }
+                hand.betControl.betAmount = 0
+                self.handsContentStackView.removeArrangedSubview(hand)
+                hand.removeFromSuperview()
+            }
+            self.splitHandViews = Array(self.startingHandViews.dropFirst())
+            self.roundID = UUID()
+            self.isPerformingAction = false
+            self.isDealingCards = false
+            self.isStartingDealingSequence = false
+            self.cardsDrawnButNotDealt = 0
+            self.gameStateManager.resetToWaitingForBet()
+            self.roundHandViews.removeAll()
+            self.roundStartingSpots.removeAll()
+            self.rebuildStartingHands(count: self.startingHandCount)
             self.applyRebetIfNeeded()
-
-            // Update instruction message
-            self.updateInstructionMessage()
-            
-            // Check bet status and transition to readyToDeal if needed
             self.checkBetStatus()
+            self.updateInstructionMessage()
         }
     }
-
 
     private func checkBetStatus() {
-        let betAmount = playerHandView.betControl.betAmount
-
-        // Don't check bet status if we're already dealing or in a later phase
-        // This prevents race conditions during lightning mode auto-dealing
-        guard gamePhase == .waitingForBet || gamePhase == .readyToDeal else {
-            return
+        guard gamePhase == .waitingForBet || gamePhase == .readyToDeal else { return }
+        let fundedSpots = startingHandViews.indices.filter { startingHandViews[$0].betControl.betAmount > 0 }
+        if fundedSpots.count > 1 {
+            for spot in startingHandViews.indices { refundSideBets(for: spot) }
+        } else if let spot = fundedSpots.first {
+            showSideBets(for: spot)
         }
-
-        if betAmount > 0 && gamePhase == .waitingForBet {
-            gameStateManager.setGamePhase(.readyToDeal)
-            // updateControls() and updateInstructionMessage() are called by delegate
-        } else if betAmount == 0 && gamePhase == .readyToDeal {
-            gameStateManager.setGamePhase(.waitingForBet)
-            // updateControls() and updateInstructionMessage() are called by delegate
-        }
-
-        // Update shimmer based on current state
-        updateBetShimmer()
+        let isReady = !fundedSpots.isEmpty
+        gameStateManager.setGamePhase(isReady ? .readyToDeal : .waitingForBet)
+        updateControls()
+        updateInstructionMessage()
     }
-    
+
     @objc private func readyTapped() {
         // Dismiss tap ready tip when user taps ready button
         NNTipManager.shared.dismissTip(BlackjackTips.tapReadyTip)
@@ -1150,7 +1190,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
         // Normal ready flow - only proceed if in readyToDeal phase
         guard gamePhase == .readyToDeal else { return }
-        guard playerHandView.betControl.betAmount > 0 else { return }
+        guard startingHandViews.contains(where: { $0.betControl.betAmount > 0 }) else { return }
 
         startDealingFromReady()
     }
@@ -1160,19 +1200,36 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         sessionManager.updateLastBalanceBeforeHand(balance)
 
         // Snapshot bet size before dealing
-        let mainBet = playerHandView.betControl.betAmount
+        for spot in startingHandViews.indices where startingHandViews[spot].betControl.betAmount == 0 { refundSideBets(for: spot) }
+        roundStartingSpots = startingHandViews.indices.filter { startingHandViews[$0].betControl.betAmount > 0 }
+        roundHandViews = roundStartingSpots.map { startingHandViews[$0] }
+        if roundStartingSpots.count > 1 {
+            for spot in startingHandViews.indices { refundSideBets(for: spot) }
+        }
+        let spotBets = startingHandViews.map { $0.betControl.betAmount }
+        let bets = roundHandViews.map { $0.betControl.betAmount }
+        let mainBet = bets.reduce(0, +)
         var totalBonusBet = 0
         for control in bonusBetControls {
             totalBonusBet += control.betAmount
         }
         let totalBetSize = mainBet + totalBonusBet
+        roundWagerTotal = totalBetSize
         sessionManager.snapshotBetSize(totalBetSize)
 
         // Track bet for rebet functionality
-        trackBetForRebet(amount: mainBet)
+        betManager.snapshotStartingBets(spotBets)
+        roundID = UUID()
+        roundSettled = false
+        completedHandAnnouncements.removeAll()
+        blackjackAnnouncements.removeAll()
+        manuallyClearedSpots.removeAll()
+        insuranceBets = [:]
+        gameStateManager.beginRound(bets: bets, startingSpotIndices: roundStartingSpots)
+        updateHandCaptions()
         
         // Check if we need to reshuffle before dealing
-        if deck.count < 6 {
+        if deck.count < 2 * (roundHandViews.count + 1) + 2 {
             gameStateManager.setGamePhase(.dealing)
             // updateControls() called by delegate
             instructionLabel.showMessage("Reshuffling deck...", shouldFade: false)
@@ -1204,7 +1261,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         isDealingCards = false
         // Clear any existing cards
         dealerHandView.clearCards()
-        playerHandView.clearCards()
+        allCompactPlayerHandViews.forEach { $0.clearCards() }
         // Clear insurance bet
         insuranceControl.betAmount = 0
         dealCards()
@@ -1233,75 +1290,50 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func dealCards() {
-        // Prevent multiple simultaneous calls to dealCards()
-        guard !isDealingCards else {
-            return
-        }
+        guard !isDealingCards else { return }
         isDealingCards = true
-        
-        // Generate cards for this hand
-        let playerCard1: BlackjackHandView.Card
-        let playerCard2: BlackjackHandView.Card
-        let dealerCard1: BlackjackHandView.Card
-        let dealerCard2: BlackjackHandView.Card
-
-        if let fixedType = fixedHandType {
-            // Deal fixed cards based on hand type
-            // For fixed hands, some cards are drawn via drawCard() (which increments the counter)
-            // and some are removed via removeCardFromDeck() (which doesn't)
-            // We need to track the total: always 4 cards total
-            let cardsBefore = deckManager.cardsRemaining
-            (playerCard1, playerCard2, dealerCard1, dealerCard2) = dealFixedHand(type: fixedType)
-            let cardsAfter = deckManager.cardsRemaining
-            let cardsRemoved = cardsBefore - cardsAfter
-            cardsDrawnButNotDealt += cardsRemoved
-        } else {
-            // Deal random cards
-            // Note: randomHandCard() already calls drawCard() internally, so deck count updates automatically
-            playerCard1 = randomHandCard()
-            dealerCard1 = randomHandCard()
-            playerCard2 = randomHandCard()
-            dealerCard2 = randomHandCard()
+        let token = roundID
+        let views = roundHandViews
+        // Debug fixtures specify hand 1 and the dealer; remaining hands draw from the same shoe.
+        var fixed: (BlackjackHandView.Card, BlackjackHandView.Card, BlackjackHandView.Card, BlackjackHandView.Card)?
+        if let type = fixedHandType {
+            let before = deckManager.cardsRemaining
+            fixed = dealFixedHand(type: type)
+            cardsDrawnButNotDealt += before - deckManager.cardsRemaining
         }
-
-        // Show single dealing message that stays throughout the sequence
-        instructionLabel.showMessage("Dealing cards...", shouldFade: false)
-
-        // Deal player's first card (recalculate deck center for each card to ensure accurate position)
-        let deckCenter1 = view.convert(deckView.deckCenter, from: deckView)
-        playerHandView.dealCard(playerCard1, from: deckCenter1, in: view)
-
-            // Deal dealer's first card (face down) after a short delay
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                let deckCenter2 = self.view.convert(self.deckView.deckCenter, from: self.deckView)
-                self.dealerHandView.dealCard(dealerCard1, from: deckCenter2, in: self.view)
-
-            // Deal player's second card
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                let deckCenter3 = self.view.convert(self.deckView.deckCenter, from: self.deckView)
-                self.playerHandView.dealCard(playerCard2, from: deckCenter3, in: self.view)
-
-                    // Deal dealer's second card (face up)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                        guard let self = self else { return }
-                        let deckCenter4 = self.view.convert(self.deckView.deckCenter, from: self.deckView)
-                        self.dealerHandView.dealCard(dealerCard2, from: deckCenter4, in: self.view)
-                        
-                        // Check for dealer blackjack if upcard is a 10-value card
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                            guard let self = self else { return }
-                            self.peekForDealerBlackjack(dealerCard1: dealerCard1, dealerCard2: dealerCard2)
-                        }
-                    }
+        var sequence: [(hand: CompactPlayerHandView?, card: BlackjackHandView.Card)] = []
+        for pass in 0..<2 {
+            for (index, hand) in views.enumerated() {
+                let card: BlackjackHandView.Card
+                if index == 0, let fixed = fixed { card = pass == 0 ? fixed.0 : fixed.1 }
+                else { card = randomHandCard() }
+                sequence.append((hand, card))
             }
+            let dealerCard: BlackjackHandView.Card
+            if let fixed = fixed { dealerCard = pass == 0 ? fixed.2 : fixed.3 }
+            else { dealerCard = randomHandCard() }
+            sequence.append((nil, dealerCard))
         }
+        instructionLabel.showMessage("Dealing cards...", shouldFade: false)
+        func dealNext(_ index: Int) {
+            guard self.roundID == token else { return }
+            guard index < sequence.count else {
+                self.scrollToHand(0, animated: true)
+                let cards = self.dealerHandView.currentCards
+                self.peekForDealerBlackjack(dealerCard1: cards[0], dealerCard2: cards[1])
+                return
+            }
+            let item = sequence[index]
+            let origin = self.view.convert(self.deckView.deckCenter, from: self.deckView)
+            if let hand = item.hand { hand.dealCard(item.card, from: origin, in: self.view) }
+            else { self.dealerHandView.dealCard(item.card, from: origin, in: self.view) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { dealNext(index + 1) }
+        }
+        dealNext(0)
     }
-    
-    
+
     @objc private func playerHitTapped() {
-        guard gamePhase == .playerTurn else { return }
+        guard gamePhase == .playerTurn, !isPerformingAction else { return }
         
         // Dismiss tap to hit tip when user taps to hit (either via button or card tap)
         NNTipManager.shared.dismissTip(BlackjackTips.tapToHitTip)
@@ -1316,84 +1348,34 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func executePlayerHit() {
-        // Dismiss tap to hit tip once user hits for the first time
+        guard !isPerformingAction, let state = activePlayerHand, !state.isComplete else { return }
         NNTipManager.shared.dismissTip(BlackjackTips.tapToHitTip)
-
-        if isSplit {
-            // Handle split hand hit (operates on the currently-active hand)
-            let currentHand = activeHandView
-            guard let currentState = activePlayerHand else { return }
-            guard !currentState.hasStood else { return }
-
-            gameStateManager.updatePlayerHand(at: activeHandIndex) { $0.hasHit = true }
-
-            let deckCenter = view.convert(deckView.deckCenter, from: deckView)
-            currentHand.dealCard(randomHandCard(), from: deckCenter, in: view)
-
-            // Check hand total after card animation
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                let handTotal = self.calculateHandTotal(cards: currentHand.currentCards)
-
-                if handTotal > 21 {
-                    // Hand busted
-                    self.gameStateManager.updatePlayerHand(at: self.activeHandIndex) { $0.busted = true }
-                    self.advanceToNextHandOrDealer()
-                } else if handTotal == 21 {
-                    // Auto-stand on 21
-                    self.gameStateManager.updatePlayerHand(at: self.activeHandIndex) { $0.hasStood = true }
-                    self.advanceToNextHandOrDealer()
-                } else {
-                    self.updateControls()
-                    self.updateInstructionMessage()
-                }
+        let index = activeHandIndex
+        let hand = activeHandView
+        let token = roundID
+        isPerformingAction = true
+        gameStateManager.setPlayerHit()
+        scrollToHand(index, animated: true)
+        hand.dealCard(randomHandCard(), from: view.convert(deckView.deckCenter, from: deckView), in: view)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self = self, self.roundID == token else { return }
+            let total = self.calculateHandTotal(cards: hand.currentCards)
+            self.gameStateManager.updatePlayerHand(at: index) {
+                $0.busted = total > 21
+                $0.hasStood = total == 21
             }
-        } else {
-            // Normal single hand hit
-            guard !hasPlayerStood else { return }
-            gameStateManager.setPlayerHit()
-            let deckCenter = view.convert(deckView.deckCenter, from: deckView)
-            playerHandView.dealCard(randomHandCard(), from: deckCenter, in: view)
-            
-            // Check player's total after card animation completes
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                let playerTotal = self.calculateHandTotal(cards: self.playerHandView.currentCards)
-                
-                if playerTotal > 21 {
-                    // Player busted, automatically reveal dealer's hole card
-                    self.playerBusted = true
-                    
-                    // Reveal dealer's hole card automatically
-                    if self.dealerHandView.isHoleCardHidden() {
-                        self.dealerHandView.revealHoleCard(animated: true)
-                    }
-                    
-                    // Wait a moment for card flip animation, then end game
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                        guard let self = self else { return }
-                        self.gameStateManager.setGamePhase(.gameOver)
-                        // updateControls() and updateInstructionMessage() called by delegate
-                        self.endGame()
-                    }
-                } else if playerTotal == 21 {
-                    // Auto-stand on 21
-                    self.gameStateManager.setPlayerStood()
-                    self.gameStateManager.setGamePhase(.dealerTurn)
-                    // updateControls() and updateInstructionMessage() called by delegate
-                    self.startDealerTurn()
-                }
-            }
+            self.isPerformingAction = false
+            self.advanceToNextHandOrDealer()
         }
     }
-    
+
     /// Legacy entry point — now funnels through `advanceToNextHandOrDealer()`.
     private func checkSplitHandsCompletion() {
         advanceToNextHandOrDealer()
     }
     
     @objc private func playerStandTapped() {
-        guard gamePhase == .playerTurn else { return }
+        guard gamePhase == .playerTurn, !isPerformingAction else { return }
         
         // If insurance is available, trigger insurance check instead of standing
         if isInsuranceAvailable {
@@ -1405,26 +1387,14 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func executePlayerStand() {
-        if isSplit {
-            // Handle split hand stand
-            guard let currentState = activePlayerHand else { return }
-            guard !currentState.hasStood else { return }
-
-            gameStateManager.updatePlayerHand(at: activeHandIndex) { $0.hasStood = true }
-
-            advanceToNextHandOrDealer()
-        } else {
-            // Normal single hand stand
-            guard !hasPlayerStood else { return }
-            gameStateManager.setPlayerStood()
-            gameStateManager.setGamePhase(.dealerTurn)
-            // updateControls() and updateInstructionMessage() called by delegate
-            startDealerTurn()
-        }
+        guard !isPerformingAction, activePlayerHand?.isComplete == false else { return }
+        activeHandView.broadcastAction("Stand")
+        gameStateManager.setPlayerStood()
+        advanceToNextHandOrDealer()
     }
-    
+
     @objc private func playerSplitTapped() {
-        guard gamePhase == .playerTurn else { return }
+        guard gamePhase == .playerTurn, !isPerformingAction else { return }
 
         // If insurance is available, check for dealer blackjack BEFORE allowing split
         if isInsuranceAvailable {
@@ -1435,6 +1405,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // Split operates on whichever hand is currently active (supports re-splits).
         let sourceHandView = activeHandView
         let sourceIndex = activeHandIndex
+        let splitRoundID = roundID
         guard let sourceState = activePlayerHand else { return }
         guard !sourceState.isComplete && !sourceState.hasHit && !sourceState.hasDoubled else { return }
 
@@ -1446,7 +1417,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         guard betAmount > 0 else { return }
 
         // Max hands cap
-        guard playerHands.count < BlackjackGameStateManager.maxHands else { return }
+        guard gameStateManager.canAddSplitHand(at: sourceIndex) else { return }
 
         // Check if player has enough balance to split
         if betAmount > balance {
@@ -1454,56 +1425,44 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             return
         }
 
+        isPerformingAction = true
         // Deduct the additional bet for the new split hand
         balance -= betAmount
         trackBet(amount: betAmount, isMainBet: true)
+        roundWagerTotal += betAmount
+        sessionManager.snapshotBetSize(roundWagerTotal)
 
         // Insert a new PlayerHand record right after the source hand.
         guard let newIndex = gameStateManager.appendSplitHand(fromHandIndex: sourceIndex, bet: betAmount) else {
             // Shouldn't happen — cap was checked above — but refund and bail if it does.
             balance += betAmount
+            isPerformingAction = false
             return
         }
 
+        sourceHandView.broadcastAction("Split!")
         // Also reset the source hand's bet-on-record to match its remaining bet control amount.
         gameStateManager.setBet(at: sourceIndex, bet: betAmount)
 
         // Create the new split hand view and wire it up.
-        let newHandView = PlayerHandView()
+        let newHandView = CompactPlayerHandView()
         newHandView.translatesAutoresizingMaskIntoConstraints = false
         newHandView.setTotalsHidden(!showTotals)
 
-        // Capture the slot this view represents so taps route correctly even as indices shift.
-        let capturedHandView = newHandView
-        newHandView.onTap = { [weak self, weak capturedHandView] in
-            guard let self = self, let capturedHandView = capturedHandView else { return }
-            guard self.gamePhase == .playerTurn else { return }
-            // Only fire when this view is the currently-active hand.
-            guard self.activeHandView === capturedHandView else { return }
-            self.playerHitTapped()
-        }
-        newHandView.canTap = { [weak self, weak capturedHandView] in
-            guard let self = self, let capturedHandView = capturedHandView else { return false }
-            guard self.gamePhase == .playerTurn else { return false }
-            guard self.activeHandView === capturedHandView else { return false }
-            guard let state = self.activePlayerHand else { return false }
-            return !state.isComplete
-        }
-
-        configurePlayerHandBetControl(newHandView.betControl)
+        wireHand(newHandView)
         newHandView.betControl.betAmount = betAmount
 
         // Insert into our tracking array at (newIndex - 1) — splitHandViews is 0-based relative
         // to the additional hands (doesn't include the primary).
-        let insertionIntoArray = newIndex - 1
-        splitHandViews.insert(newHandView, at: insertionIntoArray)
+        roundHandViews.insert(newHandView, at: newIndex)
+        splitHandViews = Array(roundHandViews.dropFirst())
 
         // The card to transfer from the source hand → new hand.
         let secondCard = cards[1]
         let firstCard = cards[0]
 
         // Add to scroll stack and animate in.
-        animateSplitHandIn(newHandView: newHandView, stackInsertIndex: newIndex)
+        animateSplitHandIn(newHandView: newHandView, stackInsertIndex: handsContentStackView.arrangedSubviews.firstIndex(of: sourceHandView).map { $0 + 1 } ?? newIndex)
 
         // Seed the new hand with the card (hidden) so we can animate to its slot.
         newHandView.setCardsWithoutAnimation([secondCard])
@@ -1512,6 +1471,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         animateCardToSplitHand(card: secondCard, from: sourceHandView, to: newHandView, completion: { [weak self] in
             guard let self = self else { return }
 
+            guard self.roundID == splitRoundID else { return }
             // Source hand now holds just the first card.
             sourceHandView.setCardsWithoutAnimation([firstCard])
 
@@ -1529,6 +1489,8 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             // sibling gets its second card dealt the moment focus advances to it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self = self else { return }
+                guard self.roundID == splitRoundID else { return }
+                self.isPerformingAction = false
                 let total = self.calculateHandTotal(cards: sourceHandView.currentCards)
                 if total > 21 {
                     self.gameStateManager.updatePlayerHand(at: sourceIndex) { $0.busted = true }
@@ -1544,7 +1506,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         })
     }
     
-    private func animateSplitHandIn(newHandView: PlayerHandView, stackInsertIndex: Int) {
+    private func animateSplitHandIn(newHandView: CompactPlayerHandView, stackInsertIndex: Int) {
         // Insert the new hand view into the horizontal stack at the correct spot so hands
         // stay in their play order. stackInsertIndex is the position in playerHands (>= 1).
         let safeIndex = min(stackInsertIndex, handsContentStackView.arrangedSubviews.count)
@@ -1561,13 +1523,8 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         }
         newHandView.widthAnchor.constraint(equalToConstant: splitHandWidth).isActive = true
 
-        // Enable scrolling now that we have at least 2 hands
-        handsScrollView.isScrollEnabled = true
-
-        // Show the page control (read-only indicator) and sync its page count
-        handsPageControl.isHidden = false
-        handsPageControl.numberOfPages = playerHands.count
-        handsPageControl.currentPage = activeHandIndex
+        // Layout enables scrolling only if the added hand overflows the viewport.
+        view.setNeedsLayout()
 
         // Start new hand at zero alpha for the fade-in animation
         newHandView.alpha = 0
@@ -1581,16 +1538,18 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         }
 
         // Apply active-hand highlight to whichever hand currently owns focus.
-        let views = allPlayerHandViews
+        let views = allCompactPlayerHandViews
         for (i, view) in views.enumerated() {
             view.setActive(i == activeHandIndex, animated: true)
         }
 
         // Update controls for split state
+        updateHandCaptions()
+        scrollToHand(activeHandIndex, animated: true)
         updateControls()
     }
 
-    private func animateCardToSplitHand(card: BlackjackHandView.Card, from sourceHandView: PlayerHandView, to targetHandView: PlayerHandView, completion: @escaping () -> Void) {
+    private func animateCardToSplitHand(card: BlackjackHandView.Card, from sourceHandView: CompactPlayerHandView, to targetHandView: CompactPlayerHandView, completion: @escaping () -> Void) {
         // Force layout to ensure accurate positions
         view.layoutIfNeeded()
 
@@ -1678,19 +1637,23 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
 
     private func switchFocusToHand(_ handIndex: Int) {
-        guard isSplit, handIndex >= 0 && handIndex < playerHands.count else { return }
+        guard hasMultipleHands, handIndex >= 0 && handIndex < playerHands.count else { return }
         guard activeHandIndex != handIndex else { return }
 
         // Deactivate the previously active hand view and activate the new one.
-        let views = allPlayerHandViews
+        let views = allCompactPlayerHandViews
         for (i, view) in views.enumerated() {
             view.setActive(i == handIndex, animated: true)
         }
 
         activeHandIndex = handIndex
+        if let spot = activePlayerHand?.startingHandIndex { showSideBets(for: spot) }
+        updateHandCaptions()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: "\(handLabel(at: handIndex)), your turn")
+        }
 
         // Keep the page-control indicator in sync with the active hand.
-        handsPageControl.currentPage = handIndex
 
         // Scroll to the correct hand
         scrollToHand(handIndex, animated: true)
@@ -1702,183 +1665,101 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     /// the next uncomplete hand (dealing a second card if it's a freshly-split hand with only
     /// one card). If no more hands remain, transition to the dealer's turn.
     private func advanceToNextHandOrDealer() {
-        guard isSplit else {
-            // Non-split path: completion is handled by the existing dealerTurn transitions
-            // in the action handlers themselves.
-            return
-        }
-
-        guard let current = gameStateManager.playerHand(at: activeHandIndex), current.isComplete else {
-            // Current hand still has work to do.
+        guard gamePhase == .playerTurn, !isInsuranceAvailable else { return }
+        updateHandCaptions()
+        guard activePlayerHand?.isComplete == true else {
             updateControls()
             updateInstructionMessage()
             return
         }
-
-        if let nextIndex = gameStateManager.nextIncompleteHandIndex(after: activeHandIndex) {
-            switchFocusToHand(nextIndex)
-
-            // If the next hand was freshly split and only has one card so far, deal its
-            // second card now that it's becoming the active hand.
-            let nextHandView = activeHandView
-            if nextHandView.currentCards.count == 1 {
-                let deckCenter = view.convert(deckView.deckCenter, from: deckView)
-                nextHandView.dealCard(randomHandCard(), from: deckCenter, in: view)
-
-                // After the card lands, check for natural 21 / bust on the new hand.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    guard let self = self else { return }
-                    let total = self.calculateHandTotal(cards: nextHandView.currentCards)
-                    if total > 21 {
-                        self.gameStateManager.updatePlayerHand(at: self.activeHandIndex) { $0.busted = true }
-                        self.advanceToNextHandOrDealer()
-                    } else if total == 21 {
-                        self.gameStateManager.updatePlayerHand(at: self.activeHandIndex) { $0.hasStood = true }
-                        self.advanceToNextHandOrDealer()
-                    } else {
-                        self.updateControls()
-                        self.updateInstructionMessage()
+        if let state = activePlayerHand, completedHandAnnouncements.insert(state.id).inserted {
+            let hand = activeHandView
+            let cards = hand.currentCards
+            gameStateManager.updatePlayerHand(at: activeHandIndex) { $0.completedCards = cards }
+            if state.busted {
+                hand.broadcastAction("Bust!")
+                if hasMultipleHands && !cards.isEmpty {
+                    let token = roundID
+                    isPerformingAction = true
+                    updateControls()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                        guard let self = self, self.roundID == token, self.activePlayerHand?.id == state.id else { return }
+                        hand.discardCards(to: CGPoint(x: -100, y: -100), in: self.view) { [weak self] in
+                            guard let self = self, self.roundID == token, self.activePlayerHand?.id == state.id else { return }
+                            self.isPerformingAction = false
+                            self.advanceToNextHandOrDealer()
+                        }
                     }
+                    return
+                }
+            } else if calculateHandTotal(cards: cards) == 21 && !state.hasDoubled {
+                if !state.isFromSplit && isBlackjack(cards: cards) { announceBlackjack(for: hand, state: state) }
+                else { hand.broadcastAction("21!") }
+            }
+        }
+        if let next = gameStateManager.nextIncompleteHandIndex(after: activeHandIndex) {
+            switchFocusToHand(next)
+            let hand = activeHandView
+            if hand.currentCards.count == 1 {
+                let token = roundID
+                isPerformingAction = true
+                updateControls()
+                hand.dealCard(randomHandCard(), from: view.convert(deckView.deckCenter, from: deckView), in: view)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self = self, self.roundID == token else { return }
+                    let total = self.calculateHandTotal(cards: hand.currentCards)
+                    self.gameStateManager.updatePlayerHand(at: next) {
+                        $0.busted = total > 21
+                        $0.hasStood = total == 21
+                    }
+                    self.isPerformingAction = false
+                    self.advanceToNextHandOrDealer()
                 }
             } else {
+                updateControls()
                 updateInstructionMessage()
             }
-            return
-        }
-
-        // All hands are complete — start the dealer's turn.
-        gameStateManager.setGamePhase(.dealerTurn)
-
-        if dealerHandView.isHoleCardHidden() {
-            dealerHandView.revealHoleCard(animated: true)
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.startDealerTurn()
+        } else {
+            gameStateManager.setGamePhase(.dealerTurn)
+            startDealerTurn()
         }
     }
-    
+
     @objc private func playerDoubleTapped() {
-        guard gamePhase == .playerTurn && !hasPlayerStood else { return }
-        
-        // If insurance is available, trigger insurance check instead of doubling
-        if isInsuranceAvailable {
-            checkDealerBlackjackAfterInsurance()
-            return
-        }
-        
-        if isSplit {
-            // Handle split hand double
-            let currentHand = activeHandView
-            guard let currentState = activePlayerHand else { return }
-
-            guard currentHand.currentCards.count == 2 && !currentState.hasHit && !currentState.hasDoubled else { return }
-
-            let betAmount = currentHand.betControl.betAmount
-            guard betAmount > 0 else { return }
-
-            // Check if player has enough balance to double
-            if betAmount > balance {
-                HapticsHelper.lightHaptic()
-                return
-            }
-
-            // Double the bet and record it on the hand
-            let doubleIdx = currentHand.currentCards.count
-            gameStateManager.updatePlayerHand(at: activeHandIndex) { hand in
-                hand.hasDoubled = true
-                hand.doubleDownCardIndex = doubleIdx
-            }
-            sessionManager.recordDoubleDown()
-            balance -= betAmount
-            currentHand.betControl.betAmount = betAmount * 2
-
-            // Track the additional bet
-            trackBet(amount: betAmount, isMainBet: true)
-
-            // Deal a card (face up or face down depending on setting)
-            let deckCenter = view.convert(deckView.deckCenter, from: deckView)
-            let doubleDownCard = randomHandCard()
-            if faceUpDoubleDown {
-                currentHand.dealCard(doubleDownCard, from: deckCenter, in: view)
-            } else {
-                currentHand.dealCardFaceDown(doubleDownCard, from: deckCenter, in: view)
-            }
-
-            // Auto-stand after double down (but also watch for bust on the double card)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                let total = self.calculateHandTotal(cards: currentHand.currentCards)
-                self.gameStateManager.updatePlayerHand(at: self.activeHandIndex) { hand in
-                    hand.hasStood = true
-                    if total > 21 { hand.busted = true }
-                }
-                self.advanceToNextHandOrDealer()
-            }
-        } else {
-            // Normal single hand double
-            guard !hasPlayerDoubled else { return }
-            guard playerHandView.currentCards.count == 2 && !hasPlayerHit else { return }
-            
-            executePlayerDouble()
-        }
-    }
-    
-    private func executePlayerDouble() {
-        guard !hasPlayerDoubled else { return }
-        guard playerHandView.currentCards.count == 2 && !hasPlayerHit else { return }
-        
-        let betAmount = playerHandView.betControl.betAmount
-        guard betAmount > 0 else { return }
-        
-        // Check if player has enough balance to double
-        if betAmount > balance {
-            // Insufficient balance - provide haptic feedback
-            HapticsHelper.lightHaptic()
-            return
-        }
-        
-        // Double the bet
-        let cardIndex = playerHandView.currentCards.count
-        gameStateManager.setPlayerDoubled(cardIndex: cardIndex)
+        guard gamePhase == .playerTurn, !isPerformingAction, let state = activePlayerHand, !state.isComplete else { return }
+        if isInsuranceAvailable { checkDealerBlackjackAfterInsurance(); return }
+        let hand = activeHandView
+        guard hand.currentCards.count == 2, !state.hasHit, !state.hasDoubled else { return }
+        let bet = hand.betControl.betAmount
+        guard bet > 0, balance >= bet else { HapticsHelper.lightHaptic(); return }
+        let index = activeHandIndex
+        let token = roundID
+        isPerformingAction = true
+        balance -= bet
+        hand.betControl.betAmount = bet * 2
+        gameStateManager.setBet(at: index, bet: bet * 2)
+        gameStateManager.setPlayerDoubled(cardIndex: 2)
         sessionManager.recordDoubleDown()
-        balance -= betAmount // Deduct the additional bet
-        playerHandView.betControl.betAmount = betAmount * 2
-
-        // Update pending bet size snapshot
-        var totalBonusBet = 0
-        for control in bonusBetControls {
-            totalBonusBet += control.betAmount
-        }
-        let totalBetSize = playerHandView.betControl.betAmount + totalBonusBet
-        sessionManager.snapshotBetSize(totalBetSize)
-
-        // Track the additional bet
-        trackBet(amount: betAmount, isMainBet: true)
-
-        // Deal a card to the player (face up or face down depending on setting)
-        let deckCenter = view.convert(deckView.deckCenter, from: deckView)
-        let doubleDownCard = randomHandCard()
-
-        // Deal card face-down or face-up based on setting
-        if faceUpDoubleDown {
-            playerHandView.dealCard(doubleDownCard, from: deckCenter, in: view)
-        } else {
-            playerHandView.dealCardFaceDown(doubleDownCard, from: deckCenter, in: view)
-        }
-
-        // Auto-stand after double down
-        gameStateManager.setPlayerStood()
-        gameStateManager.setGamePhase(.dealerTurn)
-        // updateControls() and updateInstructionMessage() called by delegate
-
-        // Start dealer turn after card animation completes
+        hand.broadcastAction("Double!")
+        trackBet(amount: bet, isMainBet: true)
+        roundWagerTotal += bet
+        sessionManager.snapshotBetSize(roundWagerTotal)
+        scrollToHand(index, animated: true)
+        let card = randomHandCard()
+        let origin = view.convert(deckView.deckCenter, from: deckView)
+        if faceUpDoubleDown { hand.dealCard(card, from: origin, in: view) }
+        else { hand.dealCardFaceDown(card, from: origin, in: view) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self = self else { return }
-            self.startDealerTurn()
+            guard let self = self, self.roundID == token else { return }
+            self.gameStateManager.updatePlayerHand(at: index) {
+                $0.hasStood = true
+                $0.busted = self.calculateHandTotal(cards: hand.currentCards) > 21
+            }
+            self.isPerformingAction = false
+            self.advanceToNextHandOrDealer()
         }
     }
-    
+
     private func startDealerTurn() {
         // Don't check pause here - if pause was tapped during dealer turn,
         // we want dealer to finish their turn, then pause at gameOver
@@ -1886,17 +1767,11 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         // First, reveal the dealer's face-down card
         dealerHandView.revealHoleCard(animated: true)
 
-        // Check if player has blackjack (21 with exactly 2 cards)
-        let playerCards = playerHandView.currentCards
-        let playerTotal = calculateHandTotal(cards: playerCards)
-        let isPlayerBlackjack = playerTotal == 21 && playerCards.count == 2 &&
-                                (playerCards[0].rank == .ace || playerCards[1].rank == .ace) &&
-                                (playerCards[0].rank == .king || playerCards[0].rank == .queen ||
-                                 playerCards[0].rank == .jack || playerCards[0].rank == .ten ||
-                                 playerCards[1].rank == .king || playerCards[1].rank == .queen ||
-                                 playerCards[1].rank == .jack || playerCards[1].rank == .ten)
-
-        if isPlayerBlackjack {
+        let isPlayerBlackjack = allCompactPlayerHandViews.enumerated().allSatisfy { index, hand in
+            playerHands[index].busted || (!playerHands[index].isFromSplit && isBlackjack(cards: hand.currentCards))
+        }
+        let needsDealerOutcome = bonusBetControls.contains { $0.betAmount > 0 && ($0.title == "Buster" || $0.title == "Lucky 7") }
+        if isPlayerBlackjack && !needsDealerOutcome {
             // Player has blackjack - just check dealer's hand, don't let dealer play
             // Wait for hole card reveal, then immediately end game
             // Don't check pause - if pause was tapped, dealer should finish turn, then pause at gameOver
@@ -1938,9 +1813,9 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         } else {
             // Dealer stands (17 or higher, and not soft 17)
             // If split, reveal any double down cards across all hands.
-            if isSplit {
-                var cardsToReveal: [(view: PlayerHandView, index: Int)] = []
-                let allViews = allPlayerHandViews
+            if hasMultipleHands {
+                var cardsToReveal: [(view: CompactPlayerHandView, index: Int)] = []
+                let allViews = allCompactPlayerHandViews
                 for (i, handView) in allViews.enumerated() {
                     guard let handState = gameStateManager.playerHand(at: i), handState.hasDoubled else { continue }
                     let handCards = handView.currentCards
@@ -1984,7 +1859,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                 if hasPlayerDoubled, let cardIndex = playerDoubleDownCardIndex {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                         guard let self = self else { return }
-                        self.playerHandView.revealCard(at: cardIndex, animated: true)
+                        self.roundPrimaryHand.revealCard(at: cardIndex, animated: true)
                         // Wait for card flip animation, then end game
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                             self?.endGame()
@@ -2001,306 +1876,63 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func endGame() {
+        guard !roundSettled else { return }
+        roundSettled = true
+        isSettlingRound = true
+        isPerformingAction = false
         gameStateManager.setGamePhase(.gameOver)
-        // updateControls() called by delegate
-
-        if isSplit {
-            endSplitGame(wasPaused: false)
-            return
-        }
-        
-        let playerCards = playerHandView.currentCards
         let dealerCards = dealerHandView.currentCards
-        let playerTotal = calculateHandTotal(cards: playerCards)
-        let dealerTotal = calculateHandTotal(cards: dealerCards)
-        let betAmount = playerHandView.betControl.betAmount
-        
-        // Evaluate hand result
-        let result = evaluateHandResult(playerCards: playerCards, dealerCards: dealerCards, playerBusted: playerBusted)
-        let isPlayerBlackjack = result.isBlackjack
-        let isDealerBlackjack = isBlackjack(cards: dealerCards)
-        
-        // Track hand outcome
-        sessionManager.incrementHandCount()
-
-        // Update metrics based on result
-        if result.isWin {
-            sessionManager.recordWin(isBlackjack: isPlayerBlackjack)
-        } else if result.isPush {
-            sessionManager.recordPush()
-        } else {
-            sessionManager.recordLoss()
-            if playerTotal > 21 {
-                playerBusted = true
-            }
-        }
-        
-        instructionLabel.showMessage(result.message, shouldFade: false)
-        
-        // Record balance snapshot after hand completes
-        recordBalanceSnapshot()
-        
-        // Update session after hand completes (so app can be backgrounded/quit safely)
-        sessionManager.updateSession()
-        
-        // Handle win/loss animations
-        if result.isWin {
-            // Blackjack pays 3:2 (bet + 50%)
-            let winAmount = isPlayerBlackjack ? Int(Double(betAmount) * 1.5) : betAmount
-            
-            // Show bet result container
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                self.showBetResult(amount: winAmount, isWin: true, showBonus: isPlayerBlackjack, description: isPlayerBlackjack ? "BLACKJACK" : nil)
-            }
-            
-            // Animate winnings from house to bet to balance
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self = self else { return }
-                self.animateWinnings(for: self.playerHandView.betControl, odds: result.winOdds)
-            }
-            
-            // Collect the original bet after winnings
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
-                guard let self = self else { return }
-                self.animateBetCollection(for: self.playerHandView.betControl)
-            }
-        } else if result.isPush {
-            // Push - leave the bet on the control, don't return it to balance
-            // The bet stays visually and is not added back to balance
-        } else {
-            // Player lost - animate chips away to top of screen
-            if betAmount > 0 {
-                // Show loss container
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    guard let self = self else { return }
-                    self.showBetResult(amount: betAmount, isWin: false)
-                }
-                
-                // Animate chips flying away
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self = self else { return }
-                    self.animateChipsAway(from: self.playerHandView.betControl)
-                }
-            }
-        }
-
-        // Handle insurance bet (if not already handled in checkDealerBlackjackAfterInsurance)
-        // This is a fallback in case insurance wasn't checked earlier
-        let insuranceBetAmount = insuranceControl.betAmount
-        if insuranceBetAmount > 0 {
-            if isDealerBlackjack {
-                // Insurance pays 2:1 if dealer has blackjack
-                let insuranceWin = insuranceBetAmount * 2
-                balance += insuranceWin
-                instructionLabel.showMessage("Insurance pays \(insuranceWin)!", shouldFade: true)
-            } else {
-                // Insurance loses if dealer doesn't have blackjack
-                // Bet was already deducted, just animate it away
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self = self else { return }
-                    self.animateChipsAway(from: self.insuranceControl)
-                }
-            }
-        }
-        
-        // Check Buster bets (dealer bust bets) after dealer's turn
-        checkBusterBets(dealerCards: dealerCards)
-
-        // Check Lucky 7 bets (evaluated after hand completes to count all 7s)
-        checkLucky7Bets(playerCards: playerCards)
-
-        // Note: Most bonus bets are evaluated immediately after initial 4 cards are dealt,
-        // but Lucky 7 and Buster are evaluated at the end of the game
-        
-        // When NOT paused, cards are discarded in newHandTapped() (called by auto-continue timer)
-        // Cards stay visible during the auto-continue delay to show the result
-        
-        // Check if we need to shuffle after hand completes (cut card was reached)
-        if shouldShuffleAfterHand {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self = self else { return }
-                self.createAndShuffleDeck()
-                // deckView.setCardCount is called by deckWasShuffled delegate method
-                self.instructionLabel.showMessage("Deck reshuffled!", shouldFade: true)
-            }
-        }
-    }
-    
-    private func endSplitGame(wasPaused: Bool = false) {
-        // wasPaused parameter kept for compatibility but no longer used
-        let allViews = allPlayerHandViews
-        guard allViews.count >= 2 else { return }
-
-        let dealerCards = dealerHandView.currentCards
-        _ = calculateHandTotal(cards: dealerCards)
-
-        // Evaluate each hand against the dealer.
-        let hands: [(view: PlayerHandView, state: BlackjackGameStateManager.PlayerHand, index: Int)] = allViews.enumerated().compactMap { idx, handView in
-            guard let state = gameStateManager.playerHand(at: idx) else { return nil }
-            return (view: handView, state: state, index: idx)
-        }
-
-        var results: [(handView: PlayerHandView, result: HandResult, betAmount: Int)] = []
-
-        for (handView, state, _) in hands {
-            let handCards = handView.currentCards
-            let betAmount = handView.betControl.betAmount
-
-            // Evaluate hand result
-            let result = evaluateHandResult(playerCards: handCards, dealerCards: dealerCards, playerBusted: state.busted)
-            results.append((handView: handView, result: result, betAmount: betAmount))
-        }
-
-        // Update instruction message — tally and phrase based on hand count.
-        let winCount = results.filter { $0.result.isWin }.count
-        let lossCount = results.filter { !$0.result.isWin && !$0.result.isPush }.count
-        let pushCount = results.filter { $0.result.isPush }.count
-        let handCountTotal = results.count
-
-        var message: String
-        if winCount == handCountTotal {
-            message = handCountTotal == 2 ? "Both hands win!" : "All \(handCountTotal) hands win!"
-        } else if lossCount == handCountTotal {
-            message = handCountTotal == 2 ? "Both hands lose." : "All \(handCountTotal) hands lose."
-        } else if pushCount == handCountTotal {
-            message = handCountTotal == 2 ? "Both hands push!" : "All \(handCountTotal) hands push!"
-        } else if handCountTotal == 2 {
-            message = "One hand wins, one loses."
-        } else {
-            // 3 or 4 hand summary: "2 win, 1 lose, 0 push"
-            var parts: [String] = []
-            if winCount > 0 { parts.append("\(winCount) win") }
-            if lossCount > 0 { parts.append("\(lossCount) lose") }
-            if pushCount > 0 { parts.append("\(pushCount) push") }
-            message = parts.joined(separator: ", ") + "."
-        }
-
-        instructionLabel.showMessage(message, shouldFade: false)
-        
-        // Record balance snapshot
-        recordBalanceSnapshot()
-        
-        // Update session after hand completes (so app can be backgrounded/quit safely)
-        sessionManager.updateSession()
-        
-        // Calculate total winnings/losses for bet result display
-        let totalWinnings = results.filter { $0.result.isWin }.reduce(0) { total, item in
-            let winAmount = item.result.isBlackjack ? Int(Double(item.betAmount) * 1.5) : item.betAmount
-            return total + winAmount
-        }
-        let totalLosses = results.filter { !$0.result.isWin && !$0.result.isPush }.reduce(0) { $0 + $1.betAmount }
-
-        // Show single bet result container with total amount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-
-            if totalWinnings > 0 {
-                self.showBetResult(amount: totalWinnings, isWin: true)
-            } else if totalLosses > 0 {
-                self.showBetResult(amount: totalLosses, isWin: false)
-            }
-        }
-
-        // Animate payouts simultaneously for both hands
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-
-            for item in results {
-                if item.result.isWin {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                        guard let self = self else { return }
-                        self.animateWinnings(for: item.handView.betControl, odds: item.result.winOdds)
-                    }
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
-                        guard let self = self else { return }
-                        self.animateBetCollection(for: item.handView.betControl)
-                    }
-                } else if item.result.isPush {
-                    // Push - bet stays on control
-                } else {
-                    // Loss
-                    if item.betAmount > 0 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                            guard let self = self else { return }
-                            self.animateChipsAway(from: item.handView.betControl)
-                        }
-                    }
-                }
-            }
-        }
-        
-        // Check Buster bets (dealer bust bets) after dealer's turn
-        checkBusterBets(dealerCards: dealerCards)
-
-        // Check Lucky 7 bets for each hand (evaluated after hand completes to count all 7s)
-        // For split hands, we check each hand separately
-        for (handView, _, _) in hands {
-            checkLucky7Bets(playerCards: handView.currentCards)
-        }
-
-        // Track metrics
-        for item in results {
-            if item.result.isWin {
-                sessionManager.recordWin(isBlackjack: item.result.isBlackjack)
-            } else if item.result.isPush {
+        var wins = 0
+        var losses = 0
+        var pushes = 0
+        var netProfit = 0
+        for (index, hand) in allCompactPlayerHandViews.enumerated() {
+            guard let state = gameStateManager.playerHand(at: index) else { continue }
+            if let cardIndex = state.doubleDownCardIndex { hand.revealCard(at: cardIndex, animated: true) }
+            let result = gameStateManager.evaluate(playerCards: state.completedCards ?? hand.currentCards, dealerCards: dealerCards, isFromSplit: state.isFromSplit, busted: state.busted)
+            let bet = state.bet
+            let profit = result.isWin ? Int(Double(bet) * result.winOdds) : 0
+            // The stake is still on the table. Credit profit exactly once.
+            balance += result.credit(for: bet, retainingStake: true)
+            netProfit += result.isWin ? profit : result.isPush ? 0 : -bet
+            let status: String
+            if result.isBlackjack { announceBlackjack(for: hand, state: state) }
+            if result.isWin {
+                wins += 1
+                sessionManager.recordWin(isBlackjack: result.isBlackjack)
+                status = result.isBlackjack ? "BJ +$\(profit)" : "Win +$\(profit)"
+                chipAnimator.animateWinnings(for: hand.betControl, winAmount: profit, onBalanceUpdate: { _ in })
+            } else if result.isPush {
+                pushes += 1
                 sessionManager.recordPush()
+                status = "Push"
+                if !result.isBlackjack { hand.broadcastAction("Push") }
             } else {
+                losses += 1
                 sessionManager.recordLoss()
+                status = "Lose $\(bet)"
+                chipAnimator.animateChipsAway(from: hand.betControl)
             }
+            sessionManager.incrementHandCount()
+            hand.configureTableSpot(title: handLabel(at: index), status: status)
+            hand.setActive(false)
         }
-        
-        // Track hand outcome (split hands count as one hand)
-        sessionManager.incrementHandCount()
-        
-        // Note: Split hand cleanup happens when "New Hand" is tapped
-        
-        // Check if we need to shuffle after hand completes (cut card was reached)
-        if shouldShuffleAfterHand {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self = self else { return }
-                self.createAndShuffleDeck()
-                // deckView.setCardCount is called by deckWasShuffled delegate method
-                self.instructionLabel.showMessage("Deck reshuffled!", shouldFade: true)
-            }
-        }
+        let parts = [(wins, "win"), (losses, "lose"), (pushes, "push")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        instructionLabel.showMessage(parts.joined(separator: " · ") + (netProfit == 0 ? "" : " · \(netProfit > 0 ? "+" : "−")$\(abs(netProfit))"), shouldFade: false)
+        if netProfit != 0 { showBetResult(amount: abs(netProfit), isWin: netProfit > 0) }
+        checkBusterBets(dealerCards: dealerCards)
+        // Side bets belong only to starting hand 1, including its split descendants.
+        checkLucky7Bets()
+        sessionManager.updateSession()
+        updateControls()
+        // Wagers settle synchronously; chip animations are presentation only.
+        isSettlingRound = false
+        recordBalanceSnapshot()
+        sessionManager.updateSession()
+        updateControls()
+        if shouldShuffleAfterHand { createAndShuffleDeck() }
     }
-    
-    private func cleanupSplitHand() {
-        guard isSplit else { return }
 
-        // Collect any remaining bet from every additional hand (for wins/pushes that left chips on the bet control).
-        for handView in splitHandViews {
-            let betAmount = handView.betControl.betAmount
-            if betAmount > 0 {
-                balance += betAmount
-                handView.betControl.betAmount = 0
-            }
-        }
-
-        // Deactivate highlight on every hand before collapsing.
-        for handView in allPlayerHandViews {
-            handView.setActive(false, animated: false)
-        }
-
-        // Animate every additional hand out in parallel, then tear everything down once complete.
-        let viewsToRemove = splitHandViews
-        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.5, options: [.curveEaseInOut]) {
-            for handView in viewsToRemove {
-                handView.alpha = 0
-            }
-        } completion: { [weak self] _ in
-            guard let self = self else { return }
-            self.removeAllSplitHandViews()
-            self.handsScrollView.setContentOffset(.zero, animated: false)
-            self.handsScrollView.isScrollEnabled = false
-            self.handsPageControl.isHidden = true
-            self.gameStateManager.resetSplitState()
-            self.restoreSingleHandLayout(animated: true)
-        }
-    }
-    
     private func discardHandsToTopLeft(completion: (() -> Void)? = nil) {
         // Animate cards further off-screen (beyond the top-left corner)
         let topLeftPoint = CGPoint(
@@ -2308,56 +1940,19 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             y: -100  // Well off-screen above
         )
         
-        let dealerCards = dealerHandView.currentCards
-        let playerCards = playerHandView.currentCards
-        // Any additional split hands that still have cards on them
-        let extraHandsWithCards = splitHandViews.filter { !$0.currentCards.isEmpty }
-
-        guard !dealerCards.isEmpty || !playerCards.isEmpty || !extraHandsWithCards.isEmpty else {
-            completion?()
-            return
+        let hands = allCompactPlayerHandViews.filter { !$0.currentCards.isEmpty }
+        var remaining = hands.count + (dealerHandView.currentCards.isEmpty ? 0 : 1)
+        guard remaining > 0 else { completion?(); return }
+        func finished() {
+            remaining -= 1
+            if remaining == 0 { completion?() }
         }
-
-        var completedDiscards = 0
-        let totalDiscards = (dealerCards.isEmpty ? 0 : 1) + (playerCards.isEmpty ? 0 : 1) + extraHandsWithCards.count
-
-        func checkCompletion() {
-            completedDiscards += 1
-            if completedDiscards >= totalDiscards {
-                // All cards discarded
-                // NOTE: We DON'T clear cards here because:
-                // 1. startDealingSequence() already clears cards before dealing
-                // 2. discardCards() in BlackjackHandView clears cards in its completion handler (with protection)
-                // 3. Clearing here creates race conditions in lightning mode where new cards are dealt
-                //    before the discard animation completes
-                // Cards will be cleared by startDealingSequence() when the next hand begins
-                completion?()
-            }
+        if !dealerHandView.currentCards.isEmpty {
+            dealerHandView.discardCards(to: topLeftPoint, in: view, completion: finished)
         }
-
-        if !dealerCards.isEmpty {
-            dealerHandView.discardCards(to: topLeftPoint, in: view) {
-                checkCompletion()
-            }
-        } else {
-            checkCompletion()
-        }
-
-        if !playerCards.isEmpty {
-            playerHandView.discardCards(to: topLeftPoint, in: view) {
-                checkCompletion()
-            }
-        } else {
-            checkCompletion()
-        }
-
-        for handView in extraHandsWithCards {
-            handView.discardCards(to: topLeftPoint, in: view) {
-                checkCompletion()
-            }
-        }
+        for hand in hands { hand.discardCards(to: topLeftPoint, in: view, completion: finished) }
     }
-    
+
     @objc private func dealerHitTapped() {
         if dealerHandView.revealHoleCard() {
             return
@@ -2382,14 +1977,17 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
         // Lock bet once hand begins (prevent addition/removal)
         // Only allow changes in waitingForBet or readyToDeal
-        let betLocked = gamePhase != .waitingForBet && gamePhase != .readyToDeal
-        playerHandView.betControl.setBetRemovalDisabled(betLocked)
-        playerHandView.betControl.isEnabled = !betLocked
+        let betLocked = (gamePhase != .waitingForBet && gamePhase != .readyToDeal) || isPerformingAction
+        newHandButton.isEnabled = !isSettlingRound && !isPerformingAction
+        updateBonusStackVisibility()
+        let mainBetLocked = betLocked && !(gamePhase == .gameOver && !isSettlingRound)
+        playerHandView.betControl.setBetRemovalDisabled(mainBetLocked)
+        playerHandView.betControl.isEnabled = !mainBetLocked
         
         // Also disable every additional split hand's bet control if any exist
-        for handView in splitHandViews {
-            handView.betControl.setBetRemovalDisabled(betLocked)
-            handView.betControl.isEnabled = !betLocked
+        for handView in startingHandViews + splitHandViews {
+            handView.betControl.setBetRemovalDisabled(mainBetLocked)
+            handView.betControl.isEnabled = !mainBetLocked
         }
         
         bonusBetControls.forEach { control in
@@ -2415,7 +2013,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
         } else if gamePhase == .readyToDeal {
             // Show ready button when ready to deal
             shouldShowReadyButton = true
-            shouldReadyBeEnabled = playerHandView.betControl.betAmount > 0
+            shouldReadyBeEnabled = startingHandViews.contains { $0.betControl.betAmount > 0 }
             buttonTitle = "Ready?"
         } else {
             // Hide button in all other cases
@@ -2493,52 +2091,26 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
     private func updateStandButtonState() {
         // Stand button should be enabled during player's turn, but disabled when insurance is available
-        let isEnabled = gamePhase == .playerTurn && !hasPlayerStood && !isInsuranceAvailable
+        let isEnabled = gamePhase == .playerTurn && !isPerformingAction && activePlayerHand?.isComplete == false && !isInsuranceAvailable
         standButton.isEnabled = isEnabled
         standButton.setDisabled(!isEnabled)
     }
 
     private func updateDoubleButtonState() {
-        // Double button should be greyed out (disabled) when not available
-        // Always visible during player turn, just disabled when can't double
-        // Also disabled when insurance is available
-        
-        let isEnabled: Bool
-        if isSplit, let currentState = activePlayerHand {
-            let currentHand = activeHandView
-            let cardCount = currentHand.currentCards.count
-            isEnabled = gamePhase == .playerTurn && cardCount == 2 && !currentState.hasHit && !currentState.hasDoubled && !isInsuranceAvailable
-        } else {
-            let cardCount = playerHandView.currentCards.count
-            isEnabled = gamePhase == .playerTurn && cardCount == 2 && !hasPlayerHit && !hasPlayerDoubled && !isInsuranceAvailable
-        }
-
-        doubleButton.isEnabled = isEnabled
-        doubleButton.setDisabled(!isEnabled)
+        let state = activePlayerHand
+        let enabled = gamePhase == .playerTurn && !isPerformingAction && !isInsuranceAvailable && state?.isComplete == false && state?.hasHit == false && state?.hasDoubled == false && activeHandView.currentCards.count == 2 && balance >= activeHandView.betControl.betAmount
+        doubleButton.isEnabled = enabled
+        doubleButton.setDisabled(!enabled)
     }
 
     private func updateSplitButtonVisibility() {
-        // Split button is available whenever the *active* hand is a fresh 2-card pair and
-        // we haven't hit the 4-hand cap yet. Supports re-splits.
-        let shouldShow: Bool
-        if playerHands.count >= BlackjackGameStateManager.maxHands {
-            shouldShow = false
-        } else if let currentState = activePlayerHand, gamePhase == .playerTurn, !currentState.hasHit, !currentState.hasDoubled {
-            let cards = activeHandView.currentCards
-            let canSplit = cards.count == 2 && cards[0].rank == cards[1].rank
-            shouldShow = canSplit
-        } else {
-            shouldShow = false
-        }
-
-        if shouldShow && splitButton.isHidden {
-            splitButton.isHidden = false
-            splitButton.fadeIn()
-        } else if !shouldShow && !splitButton.isHidden {
-            splitButton.fadeOut()
-        }
+        let state = activePlayerHand
+        let available = gamePhase == .playerTurn && !isInsuranceAvailable && state?.isComplete == false && state?.hasHit == false && state?.hasDoubled == false && gameStateManager.canPlayerSplit(cards: activeHandView.currentCards, balance: balance, betAmount: activeHandView.betControl.betAmount)
+        splitButton.alpha = available ? 1 : 0
+        splitButton.isHidden = !available
+        splitButton.isEnabled = available && !isPerformingAction
     }
-    
+
     private func updateInsuranceButtonVisibility() {
         // Use the centralized isInsuranceAvailable property to determine visibility
         let shouldShow = isInsuranceAvailable
@@ -2556,37 +2128,47 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
 
     private func setupBonusBetControls() {
-        // Clear existing controls
         bonusBetControls.forEach { $0.removeFromSuperview() }
-        bonusBetControls.removeAll()
-
-        // Load selected side bets from settings manager
-        var selectedSideBetTypes = settingsManager.currentSettings.selectedSideBets
-
-        // Ensure max 2 side bets
-        if selectedSideBetTypes.count > 2 {
-            selectedSideBetTypes = Array(selectedSideBetTypes.prefix(2))
+        bonusControlsBySpot = [[], []]
+        bonusSpotByControl.removeAll()
+        for spot in 0..<2 {
+            for type in settingsManager.currentSettings.selectedSideBets.prefix(2) {
+                let control = BonusBetControl(title: type.displayName, description: "Hand \(spot + 1) · \(type.description)")
+                bonusSpotByControl[ObjectIdentifier(control)] = spot
+                configureBonusBetControl(control)
+                control.accessibilityLabel = "Hand \(spot + 1), \(type.displayName)"
+                bonusControlsBySpot[spot].append(control)
+            }
         }
-
-        // Create bonus bet controls based on selected side bets
-        for sideBetType in selectedSideBetTypes {
-            let control = BonusBetControl(
-                title: sideBetType.displayName,
-                description: sideBetType.description
-            )
-            
-            configureBonusBetControl(control)
-            bonusBetControls.append(control)
-            bonusStackView.addArrangedSubview(control)
-        }
-
+        showSideBets(for: selectedBettingSpot)
         updateBonusStackVisibility()
     }
 
+    private func showSideBets(for spot: Int) {
+        guard bonusControlsBySpot.indices.contains(spot) else { return }
+        selectedBettingSpot = spot
+        for child in bonusStackView.arrangedSubviews {
+            bonusStackView.removeArrangedSubview(child)
+            child.removeFromSuperview()
+        }
+        for control in bonusControlsBySpot[spot] { bonusStackView.addArrangedSubview(control) }
+    }
+
+    private func refundSideBets(for spot: Int) {
+        for control in bonusControlsBySpot[spot] {
+            balance += control.betAmount
+            control.betAmount = 0
+        }
+    }
+
     private func updateBonusStackVisibility() {
-        let hasSideBets = !bonusBetControls.isEmpty
-        bonusStackHeightConstraint.constant = hasSideBets ? 55 : 0
-        bonusStackView.isHidden = !hasSideBets
+        let betting = gamePhase == .waitingForBet || gamePhase == .readyToDeal
+        let playingMultipleSpots = betting
+            ? startingHandViews.filter { $0.betControl.betAmount > 0 }.count > 1
+            : roundStartingSpots.count > 1
+        let showSideBets = !bonusBetControls.isEmpty && !playingMultipleSpots
+        bonusStackHeightConstraint.constant = showSideBets ? layoutMetrics.plainControlHeight : 0
+        bonusStackView.isHidden = !showSideBets
     }
     
     private func configureBonusBetControl(_ control: BonusBetControl) {
@@ -2601,9 +2183,12 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
             // Check if bonus bet can be placed in current game phase
             let canPlaceBonusBet = self.betManager.canPlaceBonusBet(gamePhase: self.gamePhase)
-            if !canPlaceBonusBet {
+            let spot = self.bonusSpotByControl[ObjectIdentifier(control)] ?? 0
+            let multipleSpotsFunded = self.startingHandViews.filter { $0.betControl.betAmount > 0 }.count > 1
+            if !canPlaceBonusBet || multipleSpotsFunded || !self.startingHandViews.indices.contains(spot) || self.startingHandViews[spot].betControl.betAmount == 0 {
                 control.betAmount -= amount
                 HapticsHelper.lightHaptic()
+                self.instructionLabel.showMessage("Place a main bet on hand \(spot + 1) first.", shouldFade: true)
                 return
             }
 
@@ -2624,192 +2209,87 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func checkDealerBlackjackAfterInsurance() {
-        // This is called when player taps Continue while insurance is available
-        // We need to check if dealer has blackjack WITHOUT revealing the hole card first
-        // Only reveal the hole card if dealer actually has blackjack
-        
-        // Dismiss insurance tip when user continues (whether they took insurance or not)
+        guard isInsuranceAvailable, !isPerformingAction else { return }
         NNTipManager.shared.dismissTip(BlackjackTips.insuranceTip)
-        
-        let dealerCards = dealerHandView.currentCards
-        guard dealerCards.count >= 2 else { return }
-        guard dealerHandView.isHoleCardHidden() else { return } // Only check if hole card is still hidden
-        
-        // Check for blackjack by looking at the cards directly (hole card is at index 0, up card is at index 1)
-        // Insurance is available when upcard is an Ace
-        // Check if hole card is a 10-value card (10, J, Q, K)
-        let holeCard = dealerCards[0]
-        let upCard = dealerCards[1]
-
-        let isDealerBlackjack = upCard.rank == .ace && isTenValueRank(holeCard.rank)
-        
-        if isDealerBlackjack {
-            // Dealer has blackjack - reveal hole card and handle insurance
+        isPerformingAction = true
+        gameStateManager.setInsuranceChecked()
+        let dealerBlackjack = isBlackjack(cards: dealerHandView.currentCards)
+        let wager = insuranceBets.values.reduce(0, +)
+        insuranceBets.removeAll()
+        if wager > 0 {
+            if dealerBlackjack {
+                balance += wager * 3
+                chipAnimator.animateWinnings(for: insuranceControl, winAmount: wager * 2, onBalanceUpdate: { _ in })
+                chipAnimator.animateBetCollection(for: insuranceControl, onBalanceUpdate: { _ in })
+            } else {
+                chipAnimator.animateChipsAway(from: insuranceControl)
+            }
+        }
+        insuranceControl.fadeOut()
+        if dealerBlackjack {
             dealerHandView.revealHoleCard(animated: true)
-            
-            // Wait for reveal animation, then handle insurance
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self = self else { return }
-                self.handleDealerBlackjackWithInsurance()
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.endGame() }
         } else {
-            // Dealer doesn't have blackjack - don't reveal hole card, just handle insurance loss and continue play
-            handleNoDealerBlackjack()
+            revealNoDealerBlackjack()
+            isPerformingAction = false
+            beginPlayerActions()
         }
     }
-    
-    private func handleDealerBlackjackWithInsurance() {
-        // Dealer has blackjack
-        // Mark insurance as checked
-        gameStateManager.setInsuranceChecked()
-        
-        // Pay insurance (2:1) if player took insurance
-        let insuranceBetAmount = insuranceControl.betAmount
-        if insuranceBetAmount > 0 {
-            let insuranceWin = insuranceBetAmount * 2
-            instructionLabel.showMessage("Dealer Blackjack! Insurance pays \(insuranceWin)!", shouldFade: false)
-            
-            // Show bet result container immediately
-            showBetResult(amount: insuranceWin, isWin: true)
-            
-            // Animate insurance winnings (2:1 payout) - start sooner
-            // Animation timeline: 0.4s delay + 0.6s step1 + 0.4s pause + 0.5s step2 = ~1.9s total
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self = self else { return }
-                self.animateBonusBetWinnings(for: self.insuranceControl, betAmount: insuranceBetAmount, winAmount: insuranceWin, odds: 2.0)
-            }
-            
-            // Hide insurance button after payout animation completes (~2.0s total)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                guard let self = self else { return }
-                self.insuranceControl.fadeOut()
-            }
-            
-            // Start main bet resolution while insurance animation is completing
-            // Start endGame() after insurance animation step1 completes (~1.0s)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                self?.endGame()
-            }
-        } else {
-            instructionLabel.showMessage("Dealer Blackjack!", shouldFade: false)
-            // No insurance bet, hide button immediately and resolve main bet
-            insuranceControl.fadeOut()
-            
-            // Resolve main bet immediately
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                self?.endGame()
-            }
-        }
-    }
-    
-    private func handleNoDealerBlackjack() {
-        // Dealer doesn't have blackjack - hole card stays hidden
-        // Insurance bet is lost (already deducted from balance)
-        let insuranceBetAmount = insuranceControl.betAmount
-        
-        // Shake animation when dealer doesn't have blackjack
-        revealNoDealerBlackjack()
-        
-        // Mark insurance as checked so Continue button disappears
-        gameStateManager.setInsuranceChecked()
 
-        // Immediately update controls to show Hit/Stand/Double buttons
-        // (insurance is no longer available, so action buttons should appear)
-        updateControls()
-        
-        if insuranceBetAmount > 0 {
-            instructionLabel.showMessage("No dealer blackjack. Insurance lost.", shouldFade: true)
-            
-            // Animate insurance bet away
-            // Animation timeline: 0.3s delay + 0.15s max random delay + 0.5s animation + 0.2s fade = ~1.15s total
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                self.animateChipsAway(from: self.insuranceControl)
-            }
-            
-            // Hide insurance button after animation completes (~1.5s total to be safe)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self = self else { return }
-                self.insuranceControl.fadeOut()
-            }
-        } else {
-            // No insurance bet, hide button immediately
-            insuranceControl.fadeOut()
-        }
-        
-        // Player can now take actions normally (Hit/Stand/Double)
-        // Hole card remains hidden until dealer's turn
-    }
-    
     private func revealNoDealerBlackjack() {
         dealerHandView.playSpreadAnimation()
     }
     
     private func configureInsuranceControl() {
-        insuranceControl.getSelectedChipValue = { [weak self] in
-            return self?.selectedChipValue ?? 1
-        }
-        insuranceControl.getBalance = { [weak self] in
-            return self?.balance ?? 200
-        }
-        insuranceControl.onBetPlaced = { [weak self] amount in
-            guard let self = self else { return }
-            // Insurance can only be placed during player turn when dealer shows Ace
-            if self.gamePhase != .playerTurn {
-                self.insuranceControl.betAmount -= amount
-                HapticsHelper.lightHaptic()
-                return
-            }
-            
-            // Insurance bet is limited to half of main bet
-            let mainBet = self.playerHandView.betControl.betAmount
-            let maxInsurance = mainBet / 2
-            if self.insuranceControl.betAmount > maxInsurance {
-                // Revert excess amount - don't subtract from balance since bet was rejected
-                let excess = self.insuranceControl.betAmount - maxInsurance
-                self.insuranceControl.betAmount = maxInsurance
-                // Don't add excess back to balance - it was never subtracted
-                // The bet amount was already increased by PlainControl, but we're reverting it
-                // So we need to ensure balance wasn't affected
-                HapticsHelper.lightHaptic()
-                return
-            }
-            
-            // Only subtract from balance if bet was successfully placed
-            self.balance -= amount
-            self.trackBet(amount: amount, isMainBet: false)
-            
-            // Dismiss insurance tip once user places their first insurance bet
-            NNTipManager.shared.dismissTip(BlackjackTips.insuranceTip)
-            
-            // Update controls to show Continue button
-            self.updateControls()
-        }
-        insuranceControl.onBetRemoved = { [weak self] amount in
-            guard let self = self else { return }
-            self.balance += amount
-        }
-        insuranceControl.canRemoveBet = { [weak self] in
-            guard let self = self else { return true }
-            // Insurance can only be removed before dealer reveals hole card
-            return self.gamePhase == .playerTurn && self.dealerHandView.isHoleCardHidden()
-        }
+        // This control represents the sum of individually selected insurance wagers.
+        insuranceControl.isUserInteractionEnabled = true
+        insuranceControl.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showInsuranceChoices)))
+        insuranceControl.getSelectedChipValue = { 0 }
+        insuranceControl.canRemoveBet = { false }
+        insuranceControl.accessibilityLabel = "Choose insurance for each starting hand"
     }
 
-    private func checkAndPayBonusBets(playerCards: [BlackjackHandView.Card]) {
-        // Bonus bets only check the first two cards
-        guard playerCards.count >= 2 else { return }
-        
-        let firstCard = playerCards[0]
-        let secondCard = playerCards[1]
-        
-        // Get dealer's upcard for Lucky 7 evaluation
+    @objc private func showInsuranceChoices() {
+        guard isInsuranceAvailable, !isPerformingAction else { return }
+        let alert = UIAlertController(title: "Insurance", message: "Choose a hand to insure for half its starting wager. Pays 2:1 if the dealer has blackjack.", preferredStyle: .actionSheet)
+        for (index, hand) in startingHandViews.enumerated() {
+            guard roundStartingSpots.contains(index) else { continue }
+            let amount = (betManager.startingBets.indices.contains(index) ? betManager.startingBets[index] : hand.betControl.betAmount) / 2
+            let selected = insuranceBets[index] != nil
+            let action = UIAlertAction(title: "\(selected ? "Remove" : "Insure") hand \(index + 1) · $\(amount)", style: .default) { [weak self] _ in
+                guard let self = self, self.isInsuranceAvailable else { return }
+                if let prior = self.insuranceBets.removeValue(forKey: index) {
+                    self.balance += prior
+                    self.roundWagerTotal -= prior
+                } else if self.balance >= amount && amount > 0 {
+                    self.insuranceBets[index] = amount
+                    self.balance -= amount
+                    self.roundWagerTotal += amount
+                    self.trackBet(amount: amount, isMainBet: false)
+                }
+                self.insuranceControl.betAmount = self.insuranceBets.values.reduce(0, +)
+                self.sessionManager.snapshotBetSize(self.roundWagerTotal)
+                self.updateControls()
+            }
+            action.isEnabled = selected || (amount > 0 && balance >= amount)
+            alert.addAction(action)
+        }
+        alert.addAction(UIAlertAction(title: "Done", style: .cancel))
+        alert.popoverPresentationController?.sourceView = insuranceControl
+        alert.popoverPresentationController?.sourceRect = insuranceControl.bounds
+        present(alert, animated: true)
+    }
+
+    private func checkAndPayBonusBets() {
         let dealerCards = dealerHandView.currentCards
         let dealerUpcard = dealerCards.count >= 2 ? dealerCards[1] : nil
-        
-        // Check each bonus bet
         for control in bonusBetControls {
             guard control.betAmount > 0 else { continue }
+            let spot = bonusSpotByControl[ObjectIdentifier(control)] ?? 0
+            let cards = startingHandViews[spot].currentCards
+            guard cards.count >= 2 else { continue }
+            let firstCard = cards[0]
+            let secondCard = cards[1]
 
             // Skip Buster and Lucky 7 bets - they're handled separately after hand completes
             guard control.title != "Buster" && control.title != "Lucky 7" else { continue }
@@ -2841,24 +2321,17 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                 sessionManager.recordBonusWin(amount: winAmount, type: control.title ?? "Unknown")
 
                 // Show bet result container with bonus description
+                let resultRoundID = roundID
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self = self else { return }
+                    guard let self = self, self.roundID == resultRoundID, !self.isPerformingAction else { return }
                     self.showBetResult(amount: winAmount, isWin: true, showBonus: true, description: result.bonusDescription)
                 }
 
                 // Animate winnings from house to bonus bet control (offset), then both to balance
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    self.animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
-                }
+                animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
             } else {
                 // Bonus bet lost - animate chips away
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    if control.betAmount > 0 {
-                        self.animateChipsAway(from: control)
-                    }
-                }
+                animateChipsAway(from: control)
             }
         }
     }
@@ -2886,36 +2359,31 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                 sessionManager.recordBonusWin(amount: winAmount, type: control.title ?? "Unknown")
 
                 // Show bet result container with bonus description
+                let resultRoundID = roundID
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self = self else { return }
+                    guard let self = self, self.roundID == resultRoundID, !self.isPerformingAction else { return }
                     self.showBetResult(amount: winAmount, isWin: true, showBonus: true, description: result.bonusDescription)
                 }
 
                 // Animate winnings from house to bonus bet control (offset), then both to balance
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    self.animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
-                }
+                animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
             } else {
                 // Buster bet lost - animate chips away
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    if control.betAmount > 0 {
-                        self.animateChipsAway(from: control)
-                    }
-                }
+                animateChipsAway(from: control)
             }
         }
     }
 
-    private func checkLucky7Bets(playerCards: [BlackjackHandView.Card]) {
+    private func checkLucky7Bets() {
         // Lucky 7 bets: Evaluated after hand completes to count all 7s player receives
         for control in bonusBetControls {
             guard control.title == "Lucky 7" else { continue }
             guard control.betAmount > 0 else { continue }
 
             // Evaluate the Lucky 7 bet with all player cards
-            let result = BlackjackBonusBetEvaluator.evaluateLucky7Complete(playerCards: playerCards)
+            let spot = bonusSpotByControl[ObjectIdentifier(control)] ?? 0
+            let cards = allCompactPlayerHandViews.enumerated().filter { playerHands[$0.offset].startingHandIndex == spot }.flatMap { playerHands[$0.offset].completedCards ?? $0.element.currentCards }
+            let result = BlackjackBonusBetEvaluator.evaluateLucky7Complete(playerCards: cards)
 
             if result.isWin {
                 let betAmount = control.betAmount
@@ -2925,24 +2393,17 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                 sessionManager.recordBonusWin(amount: winAmount, type: control.title ?? "Unknown")
 
                 // Show bet result container with bonus description
+                let resultRoundID = roundID
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self = self else { return }
+                    guard let self = self, self.roundID == resultRoundID, !self.isPerformingAction else { return }
                     self.showBetResult(amount: winAmount, isWin: true, showBonus: true, description: result.bonusDescription)
                 }
 
                 // Animate winnings from house to bonus bet control (offset), then both to balance
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    self.animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
-                }
+                animateBonusBetWinnings(for: control, betAmount: betAmount, winAmount: winAmount, odds: result.odds)
             } else {
                 // Lucky 7 bet lost - animate chips away
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                    guard let self = self else { return }
-                    if control.betAmount > 0 {
-                        self.animateChipsAway(from: control)
-                    }
-                }
+                animateChipsAway(from: control)
             }
         }
     }
@@ -2965,26 +2426,23 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     }
     
     private func updateBetShimmer() {
-        let betAmount = playerHandView.betControl.betAmount
-        
-        // Shimmer when waiting for bet and no bet is placed
-        if gamePhase == .waitingForBet && betAmount == 0 {
-            playerHandView.betControl.shimmerTitleLabel()
-        } else {
-            // Stop shimmer in all other cases
-            playerHandView.betControl.stopTitleShimmer()
+        for hand in startingHandViews {
+            if gamePhase == .waitingForBet && hand.betControl.betAmount == 0 { hand.betControl.shimmerTitleLabel() }
+            else { hand.betControl.stopTitleShimmer() }
         }
     }
-    
+
     private func updateInstructionMessage() {
         let betAmount = playerHandView.betControl.betAmount
         
         switch gamePhase {
         case .waitingForBet:
-            if betAmount == 0 {
-                instructionLabel.showMessage("Place your bet to begin!", shouldFade: false)
+            if rebetUnavailable {
+                instructionLabel.showMessage("Not enough balance to repeat all bets. Adjust your wagers.", shouldFade: false)
+            } else if betAmount == 0 {
+                instructionLabel.showMessage(startingHandCount > 1 ? "Bet on one or both spots to play." : "Place your bet to begin!", shouldFade: false)
             } else {
-                instructionLabel.showMessage("Tap 'Ready?' when you're set!", shouldFade: false)
+                instructionLabel.showMessage("Bet on one or both spots to play.", shouldFade: false)
             }
             
         case .readyToDeal:
@@ -2994,7 +2452,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             instructionLabel.showMessage("Dealing cards...", shouldFade: false)
             
         case .playerTurn:
-            if isSplit, let currentState = activePlayerHand {
+            if hasMultipleHands, let currentState = activePlayerHand {
                 let currentHand = activeHandView
                 let cards = currentHand.currentCards
                 let playerTotal = calculateHandTotal(cards: cards)
@@ -3006,7 +2464,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                     instructionLabel.showMessage("\(handLabel): Bust!", shouldFade: false)
                 } else if playerTotal > 21 {
                     instructionLabel.showMessage("\(handLabel): Bust! You went over 21.", shouldFade: false)
-                } else if playerTotal == 21 && cards.count == 2 {
+                } else if playerTotal == 21 && !currentState.isFromSplit && cards.count == 2 {
                     instructionLabel.showMessage("\(handLabel): Blackjack!", shouldFade: false)
                 } else if playerTotal == 21 {
                     instructionLabel.showMessage("\(handLabel): Perfect 21!", shouldFade: false)
@@ -3018,7 +2476,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
                     instructionLabel.showMessage("\(handLabel): \(playerTotal). Hit to improve!", shouldFade: false)
                 }
             } else {
-                let cards = playerHandView.currentCards
+                let cards = roundPrimaryHand.currentCards
                 let playerTotal = calculateHandTotal(cards: cards)
                 
                 if hasPlayerDoubled {
@@ -3101,8 +2559,8 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self = self else { return }
                 // Evaluate bonus bets before ending
-                let playerCards = self.playerHandView.currentCards
-                self.checkAndPayBonusBets(playerCards: playerCards)
+                let playerCards = self.roundPrimaryHand.currentCards
+                self.checkAndPayBonusBets()
                 
                 // End the game immediately
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -3120,53 +2578,47 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     
     /// Continue with normal flow after dealing cards (bonus bets check and transition to player turn)
     private func continueAfterDealing() {
-        // Evaluate bonus bets immediately after initial 4 cards are dealt
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-            // Reset dealing flags after all cards are dealt
-            self.isDealingCards = false
-            self.isStartingDealingSequence = false
-            let playerCards = self.playerHandView.currentCards
-            self.checkAndPayBonusBets(playerCards: playerCards)
-        }
-        
-        // Transition to player's turn
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-            
-            // Check if player has 21 (blackjack or regular 21)
-            let playerTotal = self.calculateHandTotal(cards: self.playerHandView.currentCards)
-            if playerTotal == 21 {
-                // Auto-stand on 21
-                self.gameStateManager.setPlayerStood()
-                self.gameStateManager.setGamePhase(.dealerTurn)
-                // updateControls() and updateInstructionMessage() called by delegate
-                self.startDealerTurn()
-            } else {
-                self.gameStateManager.setGamePhase(.playerTurn)
-                // updateControls() and updateInstructionMessage() called by delegate
+        isDealingCards = false
+        isStartingDealingSequence = false
+        checkAndPayBonusBets()
+        gameStateManager.setGamePhase(.playerTurn)
+        if isInsuranceAvailable {
+            updateControls()
+            instructionLabel.showMessage("Dealer shows an Ace. Choose insurance or continue.", shouldFade: false)
+        } else { beginPlayerActions() }
+    }
+
+    private func announceBlackjack(for hand: CompactPlayerHandView, state: BlackjackGameStateManager.PlayerHand) {
+        if blackjackAnnouncements.insert(state.id).inserted { hand.broadcastAction("Blackjack!") }
+    }
+
+    private func beginPlayerActions() {
+        for (index, hand) in allCompactPlayerHandViews.enumerated() {
+            if !playerHands[index].isFromSplit && isBlackjack(cards: hand.currentCards) {
+                announceBlackjack(for: hand, state: playerHands[index])
+                gameStateManager.updatePlayerHand(at: index) { $0.hasStood = true }
             }
         }
+        if let spot = activePlayerHand?.startingHandIndex { showSideBets(for: spot) }
+        updateHandCaptions()
+        advanceToNextHandOrDealer()
+        updateControls()
+        updateInstructionMessage()
     }
-    
-    /// Computed property that checks if insurance is currently available
+
     private var isInsuranceAvailable: Bool {
-        return !hasInsuranceBeenChecked &&
-               dealerHandView.currentCards.count >= 2 &&
-               dealerHandView.currentCards[1].rank == .ace &&
-               dealerHandView.isHoleCardHidden() &&
-               gamePhase == .playerTurn &&
-               !hasPlayerHit &&
-               playerHandView.currentCards.count == 2
+        !hasInsuranceBeenChecked && gamePhase == .playerTurn &&
+        dealerHandView.currentCards.count >= 2 && dealerHandView.currentCards[1].rank == .ace &&
+        dealerHandView.isHoleCardHidden()
     }
-    
+
     /// Updates the insurance status label on the ready button
     private func updateInsuranceStatusLabel() {
         guard let insuranceStatusLabel = readyButton.viewWithTag(999) as? UILabel else { return }
         
         if isInsuranceAvailable {
             let hasInsuranceBet = insuranceControl.betAmount > 0
-            insuranceStatusLabel.text = hasInsuranceBet ? "Insured" : "Not Insured"
+            insuranceStatusLabel.text = hasInsuranceBet ? "\(insuranceBets.count) insured" : "Insurance optional"
             insuranceStatusLabel.textColor = hasInsuranceBet ? 
                 HardwayColors.label.withAlphaComponent(0.9) : 
                 HardwayColors.label.withAlphaComponent(0.5)
@@ -3178,46 +2630,11 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     /// Evaluates the result of a hand against the dealer
     private func evaluateHandResult(playerCards: [BlackjackHandView.Card], 
                                    dealerCards: [BlackjackHandView.Card],
-                                   playerBusted: Bool = false) -> HandResult {
-        let playerTotal = calculateHandTotal(cards: playerCards)
-        let dealerTotal = calculateHandTotal(cards: dealerCards)
-        let isPlayerBlackjack = isBlackjack(cards: playerCards)
-        let isDealerBlackjack = isBlackjack(cards: dealerCards)
-        
-        var isWin = false
-        var isPush = false
-        
-        // Special rule: If both player and dealer bust, player loses
-        if playerTotal > 21 && dealerTotal > 21 {
-            isWin = false
-        } else if playerTotal > 21 || playerBusted {
-            isWin = false
-        } else if dealerTotal > 21 {
-            isWin = true
-        } else if isPlayerBlackjack && isDealerBlackjack {
-            // Both have blackjack - push
-            isPush = true
-        } else if isPlayerBlackjack {
-            // Player has blackjack, dealer doesn't - player wins
-            isWin = true
-        } else if playerTotal > dealerTotal {
-            isWin = true
-        } else if dealerTotal > playerTotal {
-            isWin = false
-        } else {
-            // Same total - push
-            isPush = true
-        }
-        
-        return HandResult(
-            isWin: isWin,
-            isPush: isPush,
-            isBlackjack: isPlayerBlackjack,
-            playerTotal: playerTotal,
-            dealerTotal: dealerTotal
-        )
+                                   playerBusted: Bool = false, isFromSplit: Bool = false) -> HandResult {
+        let outcome = gameStateManager.evaluate(playerCards: playerCards, dealerCards: dealerCards, isFromSplit: isFromSplit, busted: playerBusted)
+        return HandResult(isWin: outcome.isWin, isPush: outcome.isPush, isBlackjack: outcome.isBlackjack, playerTotal: outcome.playerTotal, dealerTotal: outcome.dealerTotal)
     }
-    
+
     // MARK: - Deck Management
     
     private func createAndShuffleDeck() {
@@ -3324,60 +2741,38 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
     // MARK: - Chip Animations
     
     private func animateBonusBetWinnings(for control: PlainControl, betAmount: Int, winAmount: Int, odds: Double) {
-        chipAnimator.animateBonusBetWinnings(
+        // Credit and clear now so advancing hands never waits for visual effects.
+        balance += betAmount + winAmount
+        control.betAmount = 0
+        guard control.superview != nil else { return }
+        chipAnimator.animateBonusBetWinningsWithOffset(
             for: control,
             betAmount: betAmount,
-            winAmount: winAmount
-        ) { [weak self] amount in
-            self?.balance += amount
-        }
+            winAmount: betAmount + winAmount,
+            offset: CGPoint(x: -35, y: 0),
+            keepBetOnControl: true,
+            onBalanceUpdate: { _ in }
+        )
     }
-    
-    private func animateWinnings(for control: PlainControl, odds: Double) {
-        guard control.betAmount > 0 else { return }
-        let winAmount = Int(Double(control.betAmount) * odds)
 
-        chipAnimator.animateWinnings(
-            for: control,
-            winAmount: winAmount
-        ) { [weak self] amount in
-            self?.balance += amount
-        }
-    }
-    
-    private func animateBetCollection(for control: PlainControl) {
-        guard control.betAmount > 0 else { return }
-
-        // If rebet is enabled, leave the bet on the control and don't animate collection
-        if rebetEnabled {
-            // Don't add to balance - the bet stays on the control for the next hand
-            return
-        }
-
-        chipAnimator.animateBetCollection(for: control) { [weak self] amount in
-            self?.balance += amount
-        }
-    }
-    
     private func animateChipsAway(from control: PlainControl) {
+        if control.superview == nil { control.betAmount = 0; return }
         chipAnimator.animateChipsAway(from: control)
     }
 
     // MARK: - Rebet Functionality
 
-    private func trackBetForRebet(amount: Int) {
-        betManager.trackBetForRebet(amount: amount)
-    }
-
     private func applyRebetIfNeeded() {
-        let currentBet = playerHandView.betControl.betAmount
-
-        // Calculate rebet amount to apply
-        if let rebetAmount = betManager.calculateRebetAmount(currentBetAmount: currentBet, balance: balance) {
-            // Deduct from balance and set bet on control
-            balance -= rebetAmount
-            playerHandView.betControl.setDirectBet(rebetAmount)
+        rebetUnavailable = false
+        guard rebetEnabled else { return }
+        let current = startingHandViews.map { $0.betControl.betAmount }
+        guard let desired = betManager.rebetPlan(currentBets: current, balance: balance, excludedSpots: manuallyClearedSpots) else {
+            rebetUnavailable = true
+            instructionLabel.showMessage("Not enough balance to repeat all bets. Adjust your wagers.", shouldFade: false)
+            return
         }
+        balance += current.reduce(0, +) - desired.reduce(0, +)
+        for (hand, amount) in zip(startingHandViews, desired) { hand.betControl.setDirectBet(amount) }
     }
 }
 
@@ -3388,7 +2783,7 @@ extension UIButton {
     func setGameButtonStyle(enabled: Bool) {
         if enabled {
             self.backgroundColor = HardwayColors.surfaceGray
-            self.setTitleColor(.white, for: .normal)
+            self.setTitleColor(HardwayColors.primaryText, for: .normal)
             self.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
         } else {
             self.backgroundColor = HardwayColors.surfaceGray.withAlphaComponent(0.5)
@@ -3409,6 +2804,7 @@ extension BlackjackGameplayViewController: ChipSelectorDelegate {
 
 extension BlackjackGameplayViewController: BlackjackSettingsManagerDelegate {
     func settingsDidChange(_ settings: BlackjackSettings) {
+        let previousDeckCount = deckCount
         // Update local properties from settings
         deckCount = settings.deckCount
         deckPenetration = settings.deckPenetration
@@ -3433,13 +2829,23 @@ extension BlackjackGameplayViewController: BlackjackSettingsManagerDelegate {
         deckView.setCardCountLabelVisible(settings.showCardCount)
 
         // Reshuffle deck if deck count changed
-        if deckCount != settings.deckCount {
+        if previousDeckCount != settings.deckCount && (gamePhase == .waitingForBet || gamePhase == .readyToDeal) {
             createAndShuffleDeck()
         }
 
-        setupBonusBetControls()
+        // Changing settings must not drop wagers reserved on old controls.
+        if gamePhase == .waitingForBet || gamePhase == .readyToDeal {
+            for control in bonusBetControls { balance += control.betAmount; control.betAmount = 0 }
+            if startingHandViews.count != startingHandCount {
+                rebuildStartingHands(count: startingHandCount)
+                selectedBettingSpot = 0
+            }
+            setupBonusBetControls()
+            checkBetStatus()
+        }
 
         configureNavigationBar()
+        view.setNeedsLayout()
         updateControls()
     }
 }
@@ -3511,19 +2917,10 @@ extension BlackjackGameplayViewController: BlackjackGameStateManagerDelegate {
     }
 
     func splitStateDidChange(isSplit: Bool, activeHandIndex: Int) {
-        // Keep the (read-only) page control in sync with the hand count and active index.
-        if isSplit {
-            handsPageControl.numberOfPages = playerHands.count
-            handsPageControl.currentPage = activeHandIndex
-            handsPageControl.isHidden = false
-        } else {
-            handsPageControl.isHidden = true
-        }
-
         // Keep the active-hand highlight in sync.
-        let views = allPlayerHandViews
+        let views = allCompactPlayerHandViews
         for (i, handView) in views.enumerated() {
-            handView.setActive(isSplit && i == activeHandIndex, animated: true)
+            handView.setActive(gamePhase == .playerTurn && i == activeHandIndex, animated: true)
         }
     }
 }

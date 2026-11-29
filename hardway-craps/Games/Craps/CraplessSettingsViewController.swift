@@ -76,7 +76,7 @@ final class CraplessSettingsViewController: BaseSettingsViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 2  // Game Details + Hit the ATM
-        case 1: return 5  // Autoplay + Game Speed + bonus bets
+        case 1: return 6  // Autoplay + Game Speed + bonus bets
         case 2: return 7  // Explainer (no Variant or Don't Pass rows)
         case 3: return 2  // Testing
         default: return 0
@@ -96,7 +96,7 @@ final class CraplessSettingsViewController: BaseSettingsViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
 
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none
         cell.contentView.subviews.forEach { $0.removeFromSuperview() }
@@ -119,22 +119,24 @@ final class CraplessSettingsViewController: BaseSettingsViewController {
         case 1:
             switch indexPath.row {
             case 0:
+                configureAppearanceCell(cell)
+            case 1:
                 configureSwitchCell(cell, title: "Autoplay", isOn: autoplayInitiallyEnabled) { [weak self] isOn in
                     self?.onAutoplayChanged?(isOn)
                 }
-            case 1:
-                configureGameSpeedCell(cell)
             case 2:
+                configureGameSpeedCell(cell)
+            case 3:
                 configureSwitchCell(cell, title: "Hardways", isOn: hardwaysEnabled) { [weak self] isOn in
                     self?.hardwaysEnabled = isOn
                     self?.saveSettings()
                 }
-            case 3:
+            case 4:
                 configureSwitchCell(cell, title: "Make Em'", isOn: makeEmEnabled) { [weak self] isOn in
                     self?.makeEmEnabled = isOn
                     self?.saveSettings()
                 }
-            case 4:
+            case 5:
                 configureSwitchCell(cell, title: "Horn", isOn: hornEnabled) { [weak self] isOn in
                     self?.hornEnabled = isOn
                     self?.saveSettings()
@@ -173,7 +175,7 @@ final class CraplessSettingsViewController: BaseSettingsViewController {
 
         let valueLabel = UILabel()
         valueLabel.text = Self.speedSteps[currentIndex].label
-        valueLabel.textColor = .white.withAlphaComponent(0.6)
+        valueLabel.textColor = HardwayColors.label
         valueLabel.font = .systemFont(ofSize: 15)
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)

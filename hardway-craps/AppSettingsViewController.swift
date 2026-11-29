@@ -46,16 +46,19 @@ final class AppSettingsViewController: UITableViewController {
     }
 
     enum AppearanceRow: Int, CaseIterable {
+        case theme
         case chipColor
 
         var title: String {
             switch self {
+            case .theme: return "Appearance"
             case .chipColor: return "Chip Tint Color"
             }
         }
 
         var iconName: String {
             switch self {
+            case .theme: return "circle.lefthalf.filled"
             case .chipColor: return "paintpalette.fill"
             }
         }
@@ -195,11 +198,12 @@ final class AppSettingsViewController: UITableViewController {
             target: self,
             action: #selector(dismissSettings)
         )
+        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "closeAppSettings"
     }
 
     private func setupTableView() {
         // Use standard iOS grouped table view appearance
-        tableView.backgroundColor = .systemGroupedBackground
+        tableView.backgroundColor = HardwayColors.canvas
         tableView.separatorColor = .separator
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "ChipColorCell")
@@ -367,6 +371,15 @@ final class AppSettingsViewController: UITableViewController {
         }
 
         switch row {
+        case .theme:
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            cell.textLabel?.text = row.title
+            cell.textLabel?.textColor = HardwayColors.primaryText
+            cell.backgroundColor = HardwayColors.surfaceGray
+            cell.selectionStyle = .none
+            cell.accessoryView = GameAppearance.makeMenuButton()
+            cell.accessoryView?.sizeToFit()
+            return cell
         case .chipColor:
             return configureChipColorCell(at: indexPath)
         }
@@ -376,9 +389,10 @@ final class AppSettingsViewController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "ChipColorCell", for: indexPath)
         
         // Configure title
+        cell.backgroundColor = HardwayColors.surfaceGray
         cell.textLabel?.text = AppearanceRow.chipColor.title
         cell.textLabel?.font = .systemFont(ofSize: 17)
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         
         // Configure icon
         let iconConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
@@ -407,6 +421,7 @@ final class AppSettingsViewController: UITableViewController {
     }
     
     private func configureCell(_ cell: UITableViewCell, icon: String, title: String, isDestructive: Bool = false) {
+        cell.backgroundColor = HardwayColors.surfaceGray
         // Configure cell with standard iOS Settings style
         cell.textLabel?.text = title
         cell.textLabel?.font = .systemFont(ofSize: 17)
@@ -542,6 +557,8 @@ final class AppSettingsViewController: UITableViewController {
         guard let row = AppearanceRow(rawValue: indexPath.row) else { return }
 
         switch row {
+        case .theme:
+            break
         case .chipColor:
             let chipColorVC = ChipColorSelectionViewController()
             navigationController?.pushViewController(chipColorVC, animated: true)

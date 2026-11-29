@@ -91,7 +91,7 @@ final class CrapsSettingsViewController: BaseSettingsViewController {
         case 0: // Actions
             return 2  // Game Details + Hit the ATM
         case 1: // Game (autoplay + speed + bonus bets)
-            return 5  // Game Speed + Hardways + Make Em + Horn
+            return 6  // Game Speed + Hardways + Make Em + Horn
         case 2: // Explainer
             return 8
         case 3: // Testing
@@ -120,7 +120,7 @@ final class CrapsSettingsViewController: BaseSettingsViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
 
         // Configure cell appearance
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none // Clear any accessory from cell reuse
 
@@ -146,22 +146,24 @@ final class CrapsSettingsViewController: BaseSettingsViewController {
         case 1: // Game
             switch indexPath.row {
             case 0:
+                configureAppearanceCell(cell)
+            case 1:
                 configureSwitchCell(cell, title: "Autoplay", isOn: autoplayInitiallyEnabled) { [weak self] isOn in
                     self?.onAutoplayChanged?(isOn)
                 }
-            case 1: // Game Speed
+            case 2: // Game Speed
                 configureGameSpeedCell(cell)
-            case 2: // Hardways
+            case 3: // Hardways
                 configureSwitchCell(cell, title: "Hardways", isOn: hardwaysEnabled) { [weak self] isOn in
                     self?.hardwaysEnabled = isOn
                     self?.saveSettings()
                 }
-            case 3: // Make Em
+            case 4: // Make Em
                 configureSwitchCell(cell, title: "Make Em'", isOn: makeEmEnabled) { [weak self] isOn in
                     self?.makeEmEnabled = isOn
                     self?.saveSettings()
                 }
-            case 4: // Horn
+            case 5: // Horn
                 configureSwitchCell(cell, title: "Horn", isOn: hornEnabled) { [weak self] isOn in
                     self?.hornEnabled = isOn
                     self?.saveSettings()
@@ -203,7 +205,7 @@ final class CrapsSettingsViewController: BaseSettingsViewController {
 
         let valueLabel = UILabel()
         valueLabel.text = Self.speedSteps[currentIndex].label
-        valueLabel.textColor = .white.withAlphaComponent(0.6)
+        valueLabel.textColor = HardwayColors.label
         valueLabel.font = .systemFont(ofSize: 15)
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)

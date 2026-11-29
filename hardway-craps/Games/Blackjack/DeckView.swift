@@ -40,10 +40,10 @@ class DeckView: UIView {
         
         // Setup count label
         countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = .systemFont(ofSize: 14, weight: .bold)
-        countLabel.textColor = .white
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        countLabel.textColor = HardwayColors.primaryText
         countLabel.textAlignment = .center
-        countLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        countLabel.backgroundColor = .clear
         countLabel.layer.cornerRadius = 4
         countLabel.layer.masksToBounds = true
         countLabel.isHidden = true
@@ -59,24 +59,28 @@ class DeckView: UIView {
 
         // Setup card count label (for card counting)
         cardCountLabel.translatesAutoresizingMaskIntoConstraints = false
-        cardCountLabel.font = .systemFont(ofSize: 14, weight: .bold)
-        cardCountLabel.textColor = .white
+        cardCountLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        cardCountLabel.textColor = HardwayColors.label
         cardCountLabel.textAlignment = .center
-        cardCountLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        cardCountLabel.backgroundColor = .clear
         cardCountLabel.layer.cornerRadius = 4
         cardCountLabel.layer.masksToBounds = true
         cardCountLabel.isHidden = true
         cardCountLabel.isUserInteractionEnabled = false
-        cardCountLabel.text = "0"
+        cardCountLabel.numberOfLines = 2
+        cardCountLabel.text = "RC 0\nTC 0"
         addSubview(cardCountLabel)
 
         NSLayoutConstraint.activate([
             cardCountLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: 8),
             cardCountLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            cardCountLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
-            cardCountLabel.heightAnchor.constraint(equalToConstant: 20)
+            cardCountLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            cardCountLabel.heightAnchor.constraint(equalToConstant: 30)
         ])
 
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (deck: DeckView, _: UITraitCollection) in
+            for (index, card) in deck.cardViews.enumerated() { deck.styleDeckCard(card, isTop: index == deck.cardViews.count - 1) }
+        }
         // Create a visual representation of the deck
         updateDeckVisual()
     }
@@ -112,11 +116,13 @@ class DeckView: UIView {
     func updateCardCountLabel(runningCount: Int, trueCount: Int) {
         let runningPrefix = runningCount > 0 ? "+" : ""
         let truePrefix = trueCount > 0 ? "+" : ""
-        cardCountLabel.text = "\(runningPrefix)\(runningCount)  \(truePrefix)\(trueCount)"
+        cardCountLabel.text = "RC \(runningPrefix)\(runningCount)\nTC \(truePrefix)\(trueCount)"
+        cardCountLabel.accessibilityLabel = "Running count \(runningCount), true count \(trueCount)"
     }
 
     private func updateCountLabel() {
         countLabel.text = "\(cardCount)"
+        countLabel.accessibilityLabel = "\(cardCount) cards remaining"
     }
     
     private func animateShuffle() {
@@ -166,11 +172,7 @@ class DeckView: UIView {
                 cardView.frame = cardFrame
                 
                 // Apply shadow
-                cardView.layer.masksToBounds = false
-                cardView.layer.shadowColor = UIColor.black.cgColor
-                cardView.layer.shadowOpacity = 0.25
-                cardView.layer.shadowRadius = 4
-                cardView.layer.shadowOffset = CGSize(width: 0, height: 2)
+                self.styleDeckCard(cardView, isTop: true)
                 
                 // Add to container view (superview) so it appears on top of deck
                 containerView.addSubview(cardView)
@@ -243,11 +245,7 @@ class DeckView: UIView {
             cardViews.append(cardView)
             
             // Apply shadow
-            cardView.layer.masksToBounds = false
-            cardView.layer.shadowColor = UIColor.black.cgColor
-            cardView.layer.shadowOpacity = 0.25
-            cardView.layer.shadowRadius = 4
-            cardView.layer.shadowOffset = CGSize(width: 0, height: 2)
+            styleDeckCard(cardView, isTop: i == visibleCount - 1)
             
             // Position cards with slight vertical offset to show stack
             let offset = CGFloat(i) * cardStackOffset
@@ -264,6 +262,15 @@ class DeckView: UIView {
         }
     }
     
+    private func styleDeckCard(_ card: PlayingCardView, isTop: Bool) {
+        let light = traitCollection.userInterfaceStyle == .light
+        card.layer.masksToBounds = false
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = light ? (isTop ? 0.07 : 0) : 0.25
+        card.layer.shadowRadius = light ? 2 : 4
+        card.layer.shadowOffset = CGSize(width: 0, height: light ? 1 : 2)
+    }
+
     override var intrinsicContentSize: CGSize {
         let cardWidth = cardHeight * cardAspectRatio
         return CGSize(width: cardWidth, 

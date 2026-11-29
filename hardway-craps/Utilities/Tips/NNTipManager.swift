@@ -472,18 +472,13 @@ class NNTipManager {
     func setupConstraints(for tipView: UIView, sourceView: UIView, viewController: UIViewController, arrowEdge: TipArrowEdge, offset: CGPoint, centerHorizontally: Bool = false) {
         var constraints: [NSLayoutConstraint] = []
         
-        // Check if device is iPad
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let maxIPadWidth: CGFloat = 300
+        let metrics = viewController.layoutMetrics
 
         switch arrowEdge {
         case .top, .bottom:
-            // For top/bottom arrows, use 80% screen width on iPhone, max 300pt on iPad
-            if isIPad {
-                // iPad: Use max width of 300pt
-                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxIPadWidth))
+            if let maxWidth = metrics.tipMaxWidth {
+                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth))
             } else {
-                // iPhone: Use 80% screen width
                 constraints.append(tipView.widthAnchor.constraint(equalTo: viewController.view.widthAnchor, multiplier: 0.8))
             }
 
@@ -497,7 +492,8 @@ class NNTipManager {
                 let sourceViewFrame = sourceView.superview?.convert(sourceView.frame, to: viewController.view) ?? CGRect.zero
                 let sourceViewCenterX = sourceViewFrame.midX
                 let viewControllerWidth = viewController.view.bounds.width
-                let tooltipWidth = isIPad ? min(viewControllerWidth * 0.8, maxIPadWidth) : viewControllerWidth * 0.8
+                let tooltipWidth = metrics.tipMaxWidth.map { min(viewControllerWidth * 0.8, $0) }
+                    ?? viewControllerWidth * 0.8
 
                 // Calculate optimal tooltip center to keep arrow pointing to source
                 let idealTooltipCenterX = sourceViewCenterX
@@ -529,20 +525,17 @@ class NNTipManager {
                 tipView.leadingAnchor.constraint(equalTo: sourceView.trailingAnchor, constant: offset.x),
                 tipView.centerYAnchor.constraint(equalTo: sourceView.centerYAnchor, constant: offset.y)
             ]
-            // Add maximum width constraint for iPad
-            if isIPad {
-                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxIPadWidth))
+            if let maxWidth = metrics.tipMaxWidth {
+                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth))
             }
         case .trailing:
-            // For trailing arrows, especially nav bar buttons, use 80% width on iPhone, max 300pt on iPad
             constraints = [
                 tipView.trailingAnchor.constraint(equalTo: sourceView.leadingAnchor, constant: -offset.x),
                 tipView.centerYAnchor.constraint(equalTo: sourceView.centerYAnchor, constant: offset.y)
             ]
 
-            // Add appropriate width constraint based on device
-            if isIPad {
-                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxIPadWidth))
+            if let maxWidth = metrics.tipMaxWidth {
+                constraints.append(tipView.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth))
             } else {
                 constraints.append(tipView.widthAnchor.constraint(equalTo: viewController.view.widthAnchor, multiplier: 0.8))
             }

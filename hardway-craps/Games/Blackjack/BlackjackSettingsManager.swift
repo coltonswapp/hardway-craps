@@ -9,6 +9,8 @@ import Foundation
 
 /// Settings structure containing all Blackjack game configuration
 struct BlackjackSettings {
+    var cardSize: BlackjackCardSize? = nil
+    var startingHandCount: Int = 1
     var showTotals: Bool
     var showDeckCount: Bool
     var showCardCount: Bool
@@ -94,6 +96,12 @@ final class BlackjackSettingsManager {
     /// Toggle card count display setting
     func toggleCardCount() {
         currentSettings.showCardCount.toggle()
+        saveSettings()
+        delegate?.settingsDidChange(currentSettings)
+    }
+
+    func setStartingHandCount(_ count: Int) {
+        currentSettings.startingHandCount = max(1, min(2, count))
         saveSettings()
         delegate?.settingsDidChange(currentSettings)
     }
@@ -252,6 +260,8 @@ final class BlackjackSettingsManager {
         }
 
         return BlackjackSettings(
+            cardSize: defaults.string(forKey: BlackjackSettingsKeys.cardSize).flatMap(BlackjackCardSize.init(rawValue:)),
+            startingHandCount: max(1, min(2, defaults.integer(forKey: BlackjackSettingsKeys.startingHandCount))),
             showTotals: showTotals,
             showDeckCount: showDeckCount,
             showCardCount: showCardCount,
@@ -269,6 +279,8 @@ final class BlackjackSettingsManager {
     private static func saveSettingsToUserDefaults(_ settings: BlackjackSettings) {
         let defaults = UserDefaults.standard
 
+        defaults.set(settings.cardSize?.rawValue, forKey: BlackjackSettingsKeys.cardSize)
+        defaults.set(settings.startingHandCount, forKey: BlackjackSettingsKeys.startingHandCount)
         defaults.set(settings.showTotals, forKey: BlackjackSettingsKeys.showTotals)
         defaults.set(settings.showDeckCount, forKey: BlackjackSettingsKeys.showDeckCount)
         defaults.set(settings.showCardCount, forKey: BlackjackSettingsKeys.showCardCount)

@@ -421,7 +421,7 @@ class BaccaratGameplayViewController: BaseGameplayViewController {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.text = text
     label.font = .systemFont(ofSize: 16, weight: .semibold)
-    label.textColor = .white
+    label.textColor = HardwayColors.primaryText
     label.textAlignment = .center
     return label
   }

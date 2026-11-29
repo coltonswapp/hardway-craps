@@ -42,29 +42,42 @@ class Puck: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var sizeConstraints: [NSLayoutConstraint] = []
+
     private func setupView() {
         translatesAutoresizingMaskIntoConstraints = false
-        
-        // Scale puck size 25% bigger on iPad
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let puckSize: CGFloat = isIPad ? 50 : 40  // 25% bigger: 40 * 1.25 = 50
+
+        let puckSize = layoutMetrics.puckSize
         layer.cornerRadius = puckSize / 2
 
         addSubview(onLabel)
         addSubview(offLabel)
 
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: puckSize),
-            heightAnchor.constraint(equalToConstant: puckSize),
+        let widthConstraint = widthAnchor.constraint(equalToConstant: puckSize)
+        let heightConstraint = heightAnchor.constraint(equalToConstant: puckSize)
+        sizeConstraints = [widthConstraint, heightConstraint]
 
+        NSLayoutConstraint.activate([
+            widthConstraint,
+            heightConstraint,
             onLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             onLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
             offLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             offLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
         updateAppearance()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (puck: Puck, _: UITraitCollection) in
+            puck.updateAppearance()
+        }
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            guard let self else { return }
+            for constraint in self.sizeConstraints {
+                constraint.constant = metrics.puckSize
+            }
+            self.layer.cornerRadius = metrics.puckSize / 2
+        }
     }
 
     private func updateAppearance() {
@@ -74,14 +87,14 @@ class Puck: UIView {
             offLabel.isHidden = true
             onLabel.isHidden = false
             layer.borderWidth = 4
-            layer.borderColor = HardwayColors.offBlack.cgColor
+            layer.borderColor = HardwayColors.offBlack.resolvedColor(with: traitCollection).cgColor
         } else {
             backgroundColor = .black
             offLabel.textColor = .white
             onLabel.isHidden = true
             offLabel.isHidden = false
             layer.borderWidth = 4
-            layer.borderColor = HardwayColors.offBlack.cgColor
+            layer.borderColor = HardwayColors.offBlack.resolvedColor(with: traitCollection).cgColor
         }
     }
 }

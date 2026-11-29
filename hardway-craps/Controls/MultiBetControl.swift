@@ -28,7 +28,7 @@ class MultiBetControl: PlainControl {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .left
     label.font = .systemFont(ofSize: 12, weight: .regular)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.5)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.5))
     return label
   }()
 
@@ -69,6 +69,7 @@ class MultiBetControl: PlainControl {
 
   private var numberViews: [NumberView] = []
   private var mainStackCenterYConstraint: NSLayoutConstraint?
+  private var stackedHeightConstraint: NSLayoutConstraint?
 
   let numbers: [Int]
   let odds: String
@@ -136,14 +137,19 @@ class MultiBetControl: PlainControl {
       mainStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
 
       numbersStackView.heightAnchor.constraint(equalToConstant: 18),
-
-      // Device-specific control height: iPhone 58pt, iPad 78pt (taller to fit stacked title + numbers)
-      heightAnchor.constraint(
-        equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 78 : 58),
     ])
+
+    let stackedHeight = heightAnchor.constraint(equalToConstant: layoutMetrics.stackedControlHeight)
+    stackedHeightConstraint = stackedHeight
+    stackedHeight.isActive = true
 
     titleLabel.setContentHuggingPriority(.required, for: .horizontal)
     oddsLabel.setContentHuggingPriority(.required, for: .horizontal)
+  }
+
+  override func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+    super.applyLayoutMetrics(metrics)
+    stackedHeightConstraint?.constant = metrics.stackedControlHeight
   }
 
   override func configureBetViewConstraints() {

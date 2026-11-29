@@ -20,7 +20,7 @@ final class MPBlackjackLobbyViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = HardwayColors.canvas
         title = "Multiplayer Blackjack"
         setupUI()
     }
@@ -30,7 +30,7 @@ final class MPBlackjackLobbyViewController: UIViewController {
     private func setupUI() {
         titleLabel.text = "Blackjack"
         titleLabel.font = .systemFont(ofSize: 34, weight: .bold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = HardwayColors.primaryText
         titleLabel.textAlignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -100,7 +100,7 @@ final class MPBlackjackLobbyViewController: UIViewController {
             config.baseForegroundColor = .black
         case .secondary:
             config.baseBackgroundColor = HardwayColors.surfaceGray
-            config.baseForegroundColor = .white
+            config.baseForegroundColor = HardwayColors.primaryText
         }
 
         button.configuration = config

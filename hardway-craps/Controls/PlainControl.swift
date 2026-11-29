@@ -27,6 +27,66 @@ enum WinningsAnimationDirection {
 
 class PlainControl: UIControl, BetDropTarget, BetDragSource {
 
+    var usesThemeAppearance = false
+    private let themeOutlineLayer = CAShapeLayer()
+
+    private func updateThemeOutlinePath() {
+        guard usesThemeAppearance else { return }
+        let inset = themeOutlineLayer.lineWidth / 2
+        themeOutlineLayer.frame = bounds
+        // A single path draws both fill and stroke, keeping their rounded edges identical.
+        themeOutlineLayer.path = UIBezierPath(
+            roundedRect: bounds.insetBy(dx: inset, dy: inset),
+            cornerRadius: max(0, min(layer.cornerRadius, min(bounds.width, bounds.height) / 2) - inset)
+        ).cgPath
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateThemeOutlinePath()
+        CATransaction.commit()
+    }
+
+    private var themePressed = false
+    private var themeDropTarget = false
+    private var themeRemovalDisabled = false
+
+    override var isEnabled: Bool {
+        didSet { refreshThemeAppearance() }
+    }
+
+    func refreshThemeAppearance() {
+        guard usesThemeAppearance else { return }
+        if traitCollection.userInterfaceStyle == .light {
+            let theme = HardwayLightTheme.current
+            let tokens: (HardwayLightTheme.Token, HardwayLightTheme.Token, HardwayLightTheme.Token)
+            switch true {
+            case !isEnabled || themeRemovalDisabled: tokens = (.disabledFill, .disabledBorder, .disabledText)
+            case themeDropTarget: tokens = (.dropFill, .dropBorder, .dropText)
+            case themePressed: tokens = (.pressedFill, .pressedBorder, .pressedText)
+            case betAmount > 0 || oddsAmount > 0: tokens = (.wagerFill, .wagerBorder, .wagerText)
+            default: tokens = (.tileFill, .tileBorder, .tileText)
+            }
+            themeOutlineLayer.fillColor = theme.color(tokens.0).cgColor
+            themeOutlineLayer.strokeColor = theme.color(tokens.1).cgColor
+            titleLabel.textColor = theme.color(tokens.2)
+        } else {
+            themeOutlineLayer.fillColor = (themeRemovalDisabled ? background.withAlphaComponent(0.5) : background).resolvedColor(with: traitCollection).cgColor
+            titleLabel.textColor = themeRemovalDisabled ? labelColor.withAlphaComponent(0.5) : labelColor
+            themeOutlineLayer.strokeColor = (themeDropTarget ? UIColor.systemBlue.withAlphaComponent(0.4) : HardwayColors.controlBorder).resolvedColor(with: traitCollection).cgColor
+        }
+        // CALayer's border renders over child views. Keep the outline below wager chips.
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        if themeOutlineLayer.superlayer == nil {
+            layer.insertSublayer(themeOutlineLayer, at: 0)
+        }
+        themeOutlineLayer.lineWidth = themeDropTarget ? 2 : 1
+        updateThemeOutlinePath()
+    }
+
     let background: UIColor = HardwayColors.surfaceGray
     let labelColor: UIColor = HardwayColors.label
 
@@ -38,11 +98,11 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        // iPhone: 18pt, iPad: 22.5pt
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        label.font = .systemFont(ofSize: isIPad ? 22.5 : 18, weight: .regular)
+        label.font = .systemFont(ofSize: 18, weight: .regular)
         return label
     }()
+
+    private var heightConstraint: NSLayoutConstraint?
 
     private(set) var betView: BetChipView!
     private var originalTransform: CGAffineTransform = .identity
@@ -81,7 +141,6 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     private var titleCenterXConstraint: NSLayoutConstraint?
     private var titleLeadingConstraint: NSLayoutConstraint?
     private var titleCenterYConstraint: NSLayoutConstraint?
-    private var titleBottomConstraint: NSLayoutConstraint?
 
     var betAmount: Int {
         get {
@@ -219,12 +278,35 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         titleLabel.addShimmerEffect()
     }
     
+    #if DEBUG
+    func applyThemePreview(fill: UIColor, border: UIColor, text: UIColor) {
+        if usesThemeAppearance {
+            backgroundColor = .clear
+            layer.borderWidth = 0
+            themeOutlineLayer.fillColor = fill.resolvedColor(with: traitCollection).cgColor
+            themeOutlineLayer.strokeColor = border.resolvedColor(with: traitCollection).cgColor
+            themeOutlineLayer.lineWidth = 1
+            updateThemeOutlinePath()
+        } else {
+            backgroundColor = fill
+            layer.borderColor = border.cgColor
+            layer.borderWidth = 1
+        }
+        titleLabel.textColor = text
+    }
+    #endif
+
     func stopTitleShimmer() {
         titleLabel.removeShimmerEffect()
     }
     
     /// Set the disabled/tinted appearance when bet cannot be removed
     func setBetRemovalDisabled(_ disabled: Bool) {
+        themeRemovalDisabled = disabled
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            return
+        }
         if disabled {
             // Tint the control to show it's disabled
             UIView.animate(withDuration: 0.2) {
@@ -284,11 +366,9 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         // Add the default height constraint (subclasses that want flexible
         // height can override wantsDefaultHeightConstraint to return false)
         if wantsDefaultHeightConstraint {
-            // iPhone: 50pt, iPad: 65pt
-            let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-            let height: CGFloat = isIPad ? 65 : 50
-            let heightConstraint = heightAnchor.constraint(equalToConstant: height)
+            let heightConstraint = heightAnchor.constraint(equalToConstant: layoutMetrics.plainControlHeight)
             heightConstraint.priority = .defaultHigh
+            self.heightConstraint = heightConstraint
             NSLayoutConstraint.activate([heightConstraint])
         }
         
@@ -299,8 +379,6 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
 
             if usesTopCenterChipLayout {
                 titleCenterYConstraint = titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-                titleBottomConstraint = titleLabel.bottomAnchor.constraint(
-                    equalTo: bottomAnchor, constant: -6)
                 NSLayoutConstraint.activate([
                     titleCenterXConstraint!,
                     titleCenterYConstraint!,
@@ -339,6 +417,18 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         if !supportsOdds {
             addTarget(self, action: #selector(handleTap), for: .touchUpInside)
         }
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.applyLayoutMetrics(metrics)
+        }
+    }
+
+    func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        if !usesCustomTitleLayout {
+            titleLabel.font = .systemFont(ofSize: metrics.titleFontSize, weight: .regular)
+        }
+        heightConstraint?.constant = metrics.plainControlHeight
+        updateTitleAlignment()
     }
     
     private func updateTitleConstraints() {
@@ -376,8 +466,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
             return
         }
 
-        // On iPad, don't animate title - there's plenty of space
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if layoutMetrics.skipsTitleShiftAnimation {
             titleAlignment = .centered
             betAmountDidChange()
             syncUITestBetAccessibility()
@@ -408,8 +497,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
             withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 1.0,
             options: [.curveEaseInOut, .allowUserInteraction]
         ) {
-            self.titleCenterYConstraint?.isActive = !hasBet
-            self.titleBottomConstraint?.isActive = hasBet
+            self.titleCenterYConstraint?.constant = hasBet ? 6 : 0
             self.layoutIfNeeded()
         }
         betAmountDidChange()
@@ -418,6 +506,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
 
     /// Line and odds amounts for UI tests (`accessibilityValue`): `"\(line)"` or `"\(line)|\(odds)"`.
     private func syncUITestBetAccessibility() {
+        refreshThemeAppearance()
         let line = betAmount
         let odds = oddsAmount
         if odds > 0 {
@@ -603,12 +692,16 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     @objc private func touchDown() {
+        themePressed = true
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.transform = CGAffineTransform(scaleX: 0.98, y: 0.98)
         }
     }
 
     @objc private func touchUp() {
+        themePressed = false
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction]) {
             self.transform = .identity
         }
@@ -781,6 +874,12 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     func highlightAsDropTarget() {
+        themeDropTarget = true
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            HapticsHelper.superLightHaptic()
+            return
+        }
         // Save original border properties before changing them
         originalBorderWidth = layer.borderWidth
         originalBorderColor = layer.borderColor
@@ -797,6 +896,11 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     func unhighlightAsDropTarget() {
+        themeDropTarget = false
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            return
+        }
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
 //            self.backgroundColor = self.background

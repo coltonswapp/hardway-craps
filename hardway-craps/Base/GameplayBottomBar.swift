@@ -11,6 +11,7 @@ class GameplayBottomBar: UIView {
     let chipSelector: ChipSelector
 
     private(set) var leftStack: UIStackView!
+    private var chipSelectorHeightConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
         balanceView = BalanceView()
@@ -48,15 +49,22 @@ class GameplayBottomBar: UIView {
         leftStack.setContentCompressionResistancePriority(.required, for: .vertical)
         balanceView.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        let chipHeight = chipSelector.heightAnchor.constraint(
+            equalToConstant: layoutMetrics.chipBarHeight)
+        chipSelectorHeightConstraint = chipHeight
+
         NSLayoutConstraint.activate([
             leftStack.topAnchor.constraint(equalTo: topAnchor),
             leftStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             leftStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             leftStack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            chipSelector.heightAnchor.constraint(equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? chipSelector.chipSize + 13 : 60),
-            // Ensure chipSelector has sufficient width for hit targets (scales with chip size)
+            chipHeight,
             chipSelector.widthAnchor.constraint(greaterThanOrEqualToConstant: chipSelector.chipSize * 2.2),
         ])
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.chipSelectorHeightConstraint?.constant = metrics.chipBarHeight
+        }
     }
 
     /// Updates spacing between balance and chip selector. Use tighter values (e.g. 2) for iPad landscape.

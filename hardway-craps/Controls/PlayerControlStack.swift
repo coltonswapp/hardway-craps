@@ -191,7 +191,7 @@ final class ActionButton: UIButton {
         setTitle(title, for: .normal)
         titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         backgroundColor = HardwayColors.surfaceGray
-        setTitleColor(.white, for: .normal)
+        setTitleColor(HardwayColors.primaryText, for: .normal)
         layer.cornerRadius = 16
         layer.borderWidth = 1.5
         layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
@@ -215,7 +215,7 @@ final class ActionButton: UIButton {
                 self.layer.borderColor = HardwayColors.label.withAlphaComponent(0.2).cgColor
             } else {
                 self.backgroundColor = HardwayColors.surfaceGray
-                self.setTitleColor(.white, for: .normal)
+                self.setTitleColor(HardwayColors.primaryText, for: .normal)
                 self.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
             }
         }
