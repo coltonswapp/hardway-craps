@@ -113,7 +113,7 @@ class LabelShimmerView: UIView {
 
             textLayer.frame = maskLayer.bounds
 
-            textLayer.contentsScale = UIScreen.main.scale
+            textLayer.contentsScale = effectiveDisplayScale
 
             maskLayer.sublayers?.removeAll()
 

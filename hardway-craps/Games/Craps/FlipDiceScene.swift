@@ -14,8 +14,21 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
     private var cameraNode: SCNNode!
     private var diceNode1: SCNNode!
     private var diceNode2: SCNNode!
+    private let dieSide: CGFloat = 2.8
     
-    var diceFaceColor: UIColor = HardwayColors.surfaceDropZone
+    var diceFaceColor: UIColor = UIColor(white: 0.2, alpha: 1)
+    private var dicePipColor: UIColor = .black
+
+    func applyAppearance(_ traits: UITraitCollection) {
+        diceFaceColor = HardwayColors.diceFace.resolvedColor(with: traits)
+        dicePipColor = HardwayColors.dicePips.resolvedColor(with: traits)
+        for node in [diceNode1, diceNode2].compactMap({ $0 }) {
+            for material in node.geometry?.materials ?? [] {
+                guard let number = material.name.flatMap(Int.init) else { continue }
+                material.diffuse.contents = Self.faceImage(number: number, face: diceFaceColor, pips: dicePipColor)
+            }
+        }
+    }
 
     override init() {
         super.init()
@@ -27,7 +40,7 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
         scene.background.contents = UIColor.clear
 
         // Create two dice - smaller for compact view
-        let diceSize: CGFloat = 2.8
+        let diceSize = dieSide
 
         // First die - positioned on the left (negative X)
         let diceGeometry1 = SCNBox(width: diceSize, height: diceSize, length: diceSize, chamferRadius: 0.25)
@@ -64,6 +77,13 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
         scene.rootNode.addChildNode(ambientLight)
     }
 
+    func fitDice(side: CGFloat, in viewport: CGSize) {
+        // Leave room for the gap between the dice and their corners during a roll.
+        let fittedSide = min(side, viewport.width / 2.7, viewport.height)
+        guard fittedSide > 0 else { return }
+        cameraNode.camera?.orthographicScale = Double(dieSide * viewport.height / (2 * fittedSide))
+    }
+
     private func createDiceMaterials(value: Int) -> [SCNMaterial] {
         // SCNBox face order is [front, right, back, left, top, bottom].
         // Set top directly to rolled value so the visual always matches game logic.
@@ -76,23 +96,23 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
 
         return faceValues.map { faceValue in
             let material = SCNMaterial()
-            material.diffuse.contents = createDiceFaceImage(number: faceValue)
+            material.name = String(faceValue)
+            material.diffuse.contents = Self.faceImage(number: faceValue, face: diceFaceColor, pips: dicePipColor)
             material.locksAmbientWithDiffuse = true
             return material
         }
     }
 
-    private func createDiceFaceImage(number: Int) -> UIImage {
+    static func faceImage(number: Int, face: UIColor, pips: UIColor) -> UIImage {
         let size = CGSize(width: 200, height: 200)
         let renderer = UIGraphicsImageRenderer(size: size)
 
         return renderer.image { context in
-            // Dark gray background
-            diceFaceColor.setFill()
+            // Face color is resolved for the table's current appearance.
+            face.setFill()
             context.fill(CGRect(origin: .zero, size: size))
 
-            // Draw black dots
-            UIColor.black.setFill()
+            pips.setFill()
             let dotRadius: CGFloat = 15
             let positions = getDotPositions(for: number, in: size, dotRadius: dotRadius)
 
@@ -106,7 +126,7 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
         }
     }
 
-    private func getDotPositions(for number: Int, in size: CGSize, dotRadius: CGFloat) -> [CGPoint] {
+    private static func getDotPositions(for number: Int, in size: CGSize, dotRadius: CGFloat) -> [CGPoint] {
         let padding: CGFloat = 60
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let topLeft = CGPoint(x: padding, y: padding)
@@ -138,9 +158,22 @@ class FlipDiceScene: NSObject, SCNSceneRendererDelegate {
         // No per-frame updates needed
     }
 
-    func roll(completion: @escaping (Int, Int) -> Void) {
-        let value1 = Int.random(in: 1...6)
-        let value2 = Int.random(in: 1...6)
+    func roll(excludingTotals: Set<Int> = [], completion: @escaping (Int, Int) -> Void) {
+        let value1: Int
+        let value2: Int
+        if excludingTotals.isEmpty {
+            value1 = Int.random(in: 1...6)
+            value2 = Int.random(in: 1...6)
+        } else {
+            var v1 = 0
+            var v2 = 0
+            repeat {
+                v1 = Int.random(in: 1...6)
+                v2 = Int.random(in: 1...6)
+            } while excludingTotals.contains(v1 + v2)
+            value1 = v1
+            value2 = v2
+        }
 
         // Animate die 1
         animateDie(diceNode1, toValue: value1)

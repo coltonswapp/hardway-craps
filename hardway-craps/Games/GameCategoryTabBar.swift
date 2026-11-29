@@ -17,6 +17,11 @@ protocol GameCategoryTabBarDelegate: AnyObject {
 
 class GameCategoryTabBar: UIView {
 
+  static let layoutHeight: CGFloat = 44
+  private var showsInactiveTabs = true
+
+  private var scrollEdgeInteraction: UIInteraction?
+
   weak var delegate: GameCategoryTabBarDelegate?
 
   private(set) var selectedIndex: Int = 0
@@ -28,45 +33,104 @@ class GameCategoryTabBar: UIView {
   /// briefly selecting the wrong tab (visible flashing).
   private var suspendSelectionSyncFromScroll = false
 
+  /// Continuous page index (0…count−1) driving tab scroll position. Kept in sync with the pager and with
+  /// user drags on this bar. `layoutSubviews` restores `contentOffset` from this value instead of snapping
+  /// to `selectedIndex`, so mid-swipe fractional positions are preserved and categories keep sliding with
+  /// the page view.
+  private var pageProgressTracking: CGFloat = 0
+
+  /// Stationary pill at the visual center. Its width morphs with the centered tab; labels in the
+  /// horizontally scrolling collection view slide over it.
+  private let pillBackground: UIView = {
+    let v: UIVisualEffectView
+    if #available(iOS 26.0, *) {
+      let effect = UIGlassEffect(style: .regular)
+      effect.isInteractive = true
+      v = UIVisualEffectView(effect: effect)
+      v.cornerConfiguration = .corners(radius: .fixed(18))
+    } else {
+      v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+      v.contentView.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.82)
+    }
+    v.layer.cornerRadius = 18
+    v.layer.cornerCurve = .continuous
+    v.layer.borderWidth = 1
+    v.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+    v.clipsToBounds = false
+    v.layer.masksToBounds = false
+    v.isUserInteractionEnabled = false
+    return v
+  }()
+
+  private static let pillHeight: CGFloat = 36
+
   private lazy var collectionView: UICollectionView = {
-    let layout = UICollectionViewFlowLayout()
+    let layout = WidthSensitiveFlowLayout()
     layout.scrollDirection = .horizontal
     layout.minimumInteritemSpacing = 8
+    layout.minimumLineSpacing = 8
     let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
     cv.translatesAutoresizingMaskIntoConstraints = false
     cv.backgroundColor = .clear
     cv.showsHorizontalScrollIndicator = false
     cv.isScrollEnabled = true
+    cv.contentInsetAdjustmentBehavior = .never
+    cv.decelerationRate = UIScrollView.DecelerationRate(rawValue: 0.92)
     cv.delegate = self
     cv.dataSource = self
     cv.register(TabCell.self, forCellWithReuseIdentifier: TabCell.reuseID)
     return cv
   }()
 
+  private var lastLayoutWidth: CGFloat = 0
+  private var isRelayoutingForWidth = false
+
   init(titles: [String]) {
     self.titles = titles
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
+    // Pill goes behind the collection view so labels slide on top of it.
+    if #available(iOS 26.0, *) {
+      let interaction = UIScrollEdgeElementContainerInteraction()
+      interaction.edge = .top
+      addInteraction(interaction)
+      scrollEdgeInteraction = interaction
+    }
+    addSubview(pillBackground)
     addSubview(collectionView)
     NSLayoutConstraint.activate([
       collectionView.topAnchor.constraint(equalTo: topAnchor),
       collectionView.bottomAnchor.constraint(equalTo: bottomAnchor),
       collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
       collectionView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      heightAnchor.constraint(equalToConstant: 44),
+      heightAnchor.constraint(equalToConstant: Self.layoutHeight),
     ])
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // Center the selected tab after layout
-    if collectionView.numberOfItems(inSection: 0) > 0 {
-      collectionView.scrollToItem(
-        at: IndexPath(item: selectedIndex, section: 0),
-        at: .centeredHorizontally,
-        animated: false
-      )
+    guard !isRelayoutingForWidth else { return }
+
+    // Section insets are half the bar width so the first/last tab can sit on the pill.
+    // Flow layout will not recompute those unless we invalidate when width changes.
+    if abs(bounds.width - lastLayoutWidth) > 0.5 {
+      lastLayoutWidth = bounds.width
+      isRelayoutingForWidth = true
+      collectionView.collectionViewLayout.invalidateLayout()
+      collectionView.layoutIfNeeded()
+      isRelayoutingForWidth = false
     }
+
+    guard !collectionView.isTracking, !collectionView.isDecelerating,
+      !isProgrammaticScroll else { return }
+
+    // Re-apply horizontal offset from continuous progress. Do not use `scrollToItem(selectedIndex)` here:
+    // that snaps to whole tabs and destroys fractional alignment while the pager is mid-swipe.
+    if collectionView.numberOfItems(inSection: 0) > 0, titles.count > 0 {
+      let p = max(0, min(pageProgressTracking, CGFloat(titles.count - 1)))
+      setPageProgress(p, animated: false)
+    }
+    updatePillAndLabels(progress: pageProgressTracking)
   }
 
   required init?(coder: NSCoder) {
@@ -75,26 +139,14 @@ class GameCategoryTabBar: UIView {
 
   func selectTab(at index: Int, animated: Bool) {
     guard index >= 0, index < titles.count, index != selectedIndex else { return }
-    let previousIndex = selectedIndex
     selectedIndex = index
+    pageProgressTracking = CGFloat(index)
 
     HapticsHelper.lightHaptic()
 
-    let duration: TimeInterval = animated ? 0.25 : 0
-    UIView.animate(withDuration: duration, delay: 0, options: .curveEaseInOut) {
-      if let prev = self.collectionView.cellForItem(at: IndexPath(item: previousIndex, section: 0))
-        as? TabCell
-      {
-        prev.setSelected(false)
-      }
-      if let curr = self.collectionView.cellForItem(at: IndexPath(item: index, section: 0))
-        as? TabCell
-      {
-        curr.setSelected(true)
-      }
-    }
-
-    // Scroll to center the selected tab
+    isProgrammaticScroll = true
+    // Scroll to center the selected tab; the scroll itself drives pill width and label color
+    // updates via `scrollViewDidScroll`, so no explicit per-cell animation is needed.
     if animated {
       suspendSelectionSyncFromScroll = true
     }
@@ -104,7 +156,9 @@ class GameCategoryTabBar: UIView {
       animated: animated
     )
     if !animated {
+      isProgrammaticScroll = false
       suspendSelectionSyncFromScroll = false
+      updatePillAndLabels(progress: CGFloat(index))
     }
   }
 
@@ -112,6 +166,7 @@ class GameCategoryTabBar: UIView {
   func setPageProgress(_ progress: CGFloat, animated: Bool) {
     guard titles.count > 0, let range = contentOffsetRangeX() else { return }
     let clamped = max(0, min(progress, CGFloat(titles.count - 1)))
+    pageProgressTracking = clamped
     let centerX = centerXInContent(forPageProgress: clamped)
     let cv = collectionView
     let offsetX = centerX - cv.bounds.width / 2
@@ -121,11 +176,24 @@ class GameCategoryTabBar: UIView {
     let actuallyAnimate = animated && offsetChanged
     cv.setContentOffset(CGPoint(x: clampedOffset, y: 0), animated: actuallyAnimate)
     if !actuallyAnimate {
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        self.isProgrammaticScroll = false
-        self.suspendSelectionSyncFromScroll = false
-      }
+      isProgrammaticScroll = false
+      suspendSelectionSyncFromScroll = false
+      selectedIndex = Int(clamped.rounded())
+      updatePillAndLabels(progress: clamped)
+    }
+  }
+
+  func setScrollEdgeScrollView(_ scrollView: UIScrollView?) {
+    if #available(iOS 26.0, *) {
+      (scrollEdgeInteraction as? UIScrollEdgeElementContainerInteraction)?.scrollView = scrollView
+    }
+  }
+
+  func setShowsInactiveTabs(_ shows: Bool) {
+    guard showsInactiveTabs != shows else { return }
+    showsInactiveTabs = shows
+    UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+      self.updatePillAndLabels(progress: self.pageProgressTracking)
     }
   }
 
@@ -153,7 +221,7 @@ class GameCategoryTabBar: UIView {
   }
 
   private func cellWidth(for title: String) -> CGFloat {
-    let font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    let font = UIFont.systemFont(ofSize: 14, weight: .bold)
     return (title as NSString).size(withAttributes: [.font: font]).width + 32
   }
 
@@ -173,23 +241,52 @@ class GameCategoryTabBar: UIView {
     let index = Int(round(clampedProgress))
     let roundedIndex = max(0, min(index, titles.count - 1))
 
-    if roundedIndex != selectedIndex {
-      let previousIndex = selectedIndex
-      selectedIndex = roundedIndex
-      UIView.animate(withDuration: 0.15, delay: 0, options: .curveEaseInOut) {
-        if let prev = self.collectionView.cellForItem(at: IndexPath(item: previousIndex, section: 0)) as? TabCell {
-          prev.setSelected(false)
-        }
-        if let curr = self.collectionView.cellForItem(at: IndexPath(item: roundedIndex, section: 0)) as? TabCell {
-          curr.setSelected(true)
-        }
-      }
-    }
+    selectedIndex = roundedIndex
 
     isProgrammaticScroll = true
     suspendSelectionSyncFromScroll = true
     setPageProgress(CGFloat(roundedIndex), animated: true)
     delegate?.tabBar(self, didSelectTabAt: roundedIndex)
+    if !isProgrammaticScroll { delegate?.tabBarDidEndScrolling(self) }
+  }
+
+  /// Sync the stationary pill's width and every visible label's color to the given page progress.
+  /// The pill stays centered in the bar; its width interpolates between the current and next tab's
+  /// widths so it appears to morph in place as labels slide beneath it.
+  private func updatePillAndLabels(progress: CGFloat) {
+    guard !titles.isEmpty, bounds.width > 0 else { return }
+    let count = titles.count
+    let clamped = max(0, min(progress, CGFloat(count - 1)))
+
+    let widths = titles.map { cellWidth(for: $0) }
+    let i = min(Int(clamped), count - 1)
+    let t = clamped - CGFloat(i)
+    let pillWidth: CGFloat
+    if i >= count - 1 || t <= 0 {
+      pillWidth = widths[i]
+    } else {
+      pillWidth = widths[i] + t * (widths[i + 1] - widths[i])
+    }
+
+    let height = Self.pillHeight
+    pillBackground.bounds = CGRect(x: 0, y: 0, width: pillWidth, height: height)
+    pillBackground.center = CGPoint(x: bounds.midX, y: bounds.midY)
+
+    for cell in collectionView.visibleCells {
+      guard
+        let tabCell = cell as? TabCell,
+        let indexPath = collectionView.indexPath(for: cell)
+      else { continue }
+      let amount = selectedness(forItem: indexPath.item, progress: clamped)
+      tabCell.setSelectedness(amount)
+      tabCell.alpha = showsInactiveTabs ? 1 : amount
+    }
+  }
+
+  /// 1.0 when this item is fully centered, 0.0 when it's a full tab away.
+  private func selectedness(forItem item: Int, progress: CGFloat) -> CGFloat {
+    let distance = abs(CGFloat(item) - progress)
+    return max(0, min(1, 1 - distance))
   }
 
   /// From current contentOffset, compute which page progress is at the visible center.
@@ -235,7 +332,10 @@ extension GameCategoryTabBar: UICollectionViewDataSource {
       collectionView.dequeueReusableCell(withReuseIdentifier: TabCell.reuseID, for: indexPath)
       as! TabCell
     cell.configure(title: titles[indexPath.item])
-    cell.setSelected(indexPath.item == selectedIndex)
+    let progress = pageProgressFromContentOffset()
+    let amount = selectedness(forItem: indexPath.item, progress: progress)
+    cell.setSelectedness(amount)
+    cell.alpha = showsInactiveTabs ? 1 : amount
     return cell
   }
 }
@@ -247,19 +347,16 @@ extension GameCategoryTabBar: UICollectionViewDelegate {
     guard scrollView === collectionView else { return }
     let progress = pageProgressFromContentOffset()
     let clampedProgress = max(0, min(progress, CGFloat(titles.count - 1)))
+    pageProgressTracking = clampedProgress
+
+    // Continuously drive pill width and label colors so the pill appears stationary at center
+    // while text labels slide horizontally beneath it.
+    updatePillAndLabels(progress: clampedProgress)
+
     let newIndex = Int(round(clampedProgress))
     let clamped = max(0, min(newIndex, titles.count - 1))
     if !suspendSelectionSyncFromScroll, clamped != selectedIndex {
-      let previousIndex = selectedIndex
       selectedIndex = clamped
-      UIView.animate(withDuration: 0.15, delay: 0, options: .curveEaseInOut) {
-        if let prev = self.collectionView.cellForItem(at: IndexPath(item: previousIndex, section: 0)) as? TabCell {
-          prev.setSelected(false)
-        }
-        if let curr = self.collectionView.cellForItem(at: IndexPath(item: clamped, section: 0)) as? TabCell {
-          curr.setSelected(true)
-        }
-      }
     }
     if !isProgrammaticScroll {
       delegate?.tabBar(self, didScrollToPageProgress: clampedProgress)
@@ -269,6 +366,21 @@ extension GameCategoryTabBar: UICollectionViewDelegate {
   func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
     if scrollView === collectionView {
       isProgrammaticScroll = false
+      suspendSelectionSyncFromScroll = false
+      setShowsInactiveTabs(true)
+    }
+  }
+
+  func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+    targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+    guard scrollView === collectionView else { return }
+    let projectedCenter = targetContentOffset.pointee.x + collectionView.bounds.width / 2
+    let nearest = titles.indices.min {
+      abs(centerXInContent(forPageProgress: CGFloat($0)) - projectedCenter)
+        < abs(centerXInContent(forPageProgress: CGFloat($1)) - projectedCenter)
+    }
+    if let nearest {
+      targetContentOffset.pointee.x = centerXInContent(forPageProgress: CGFloat(nearest)) - collectionView.bounds.width / 2
     }
   }
 
@@ -294,23 +406,14 @@ extension GameCategoryTabBar: UICollectionViewDelegate {
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     guard indexPath.item != selectedIndex else { return }
-    let previousIndex = selectedIndex
+    setShowsInactiveTabs(true)
     selectedIndex = indexPath.item
+    pageProgressTracking = CGFloat(indexPath.item)
 
     HapticsHelper.lightHaptic()
 
-    UIView.animate(withDuration: 0.25, delay: 0, options: .curveEaseInOut) {
-      if let prev = collectionView.cellForItem(at: IndexPath(item: previousIndex, section: 0))
-        as? TabCell
-      {
-        prev.setSelected(false)
-      }
-      if let curr = collectionView.cellForItem(at: indexPath) as? TabCell {
-        curr.setSelected(true)
-      }
-    }
-
-    // Prevent scrollViewDidScroll from reporting progress during this animation (avoids fight with page view).
+    // Prevent scrollViewDidScroll from reporting progress during this animation (avoids fight
+    // with page view). The animated scroll itself drives pill width and label color updates.
     isProgrammaticScroll = true
     suspendSelectionSyncFromScroll = true
     collectionView.scrollToItem(
@@ -331,7 +434,7 @@ extension GameCategoryTabBar: UICollectionViewDelegateFlowLayout {
     sizeForItemAt indexPath: IndexPath
   ) -> CGSize {
     let title = titles[indexPath.item]
-    let font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    let font = UIFont.systemFont(ofSize: 14, weight: .bold)
     let textWidth = (title as NSString).size(withAttributes: [.font: font]).width
     return CGSize(width: textWidth + 32, height: 36)
   }
@@ -354,6 +457,26 @@ extension GameCategoryTabBar: UICollectionViewDelegateFlowLayout {
   }
 }
 
+// MARK: - Flow layout
+
+/// Insets depend on collection-view width. Invalidate when that width changes so the
+/// selected tab stays centered on the stationary pill after a window resize.
+private final class WidthSensitiveFlowLayout: UICollectionViewFlowLayout {
+  override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+    collectionView?.bounds.width != newBounds.width
+  }
+
+  override func invalidationContext(
+    forBoundsChange newBounds: CGRect
+  ) -> UICollectionViewLayoutInvalidationContext {
+    let context = super.invalidationContext(forBoundsChange: newBounds)
+    if let flowContext = context as? UICollectionViewFlowLayoutInvalidationContext {
+      flowContext.invalidateFlowLayoutDelegateMetrics = true
+    }
+    return context
+  }
+}
+
 // MARK: - Tab Cell
 
 private class TabCell: UICollectionViewCell {
@@ -362,28 +485,17 @@ private class TabCell: UICollectionViewCell {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 14, weight: .semibold)
+    label.font = .systemFont(ofSize: 14, weight: .bold)
     label.textAlignment = .center
     return label
   }()
 
-  private let pillBackground: UIView = {
-    let v = UIView()
-    v.translatesAutoresizingMaskIntoConstraints = false
-    v.layer.cornerRadius = 18
-    v.clipsToBounds = true
-    return v
-  }()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
-    contentView.addSubview(pillBackground)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
     contentView.addSubview(titleLabel)
     NSLayoutConstraint.activate([
-      pillBackground.topAnchor.constraint(equalTo: contentView.topAnchor),
-      pillBackground.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-      pillBackground.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-      pillBackground.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
       titleLabel.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
       titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
     ])
@@ -395,10 +507,37 @@ private class TabCell: UICollectionViewCell {
 
   func configure(title: String) {
     titleLabel.text = title
+    isAccessibilityElement = true
+    accessibilityLabel = title
   }
 
-  func setSelected(_ selected: Bool) {
-    pillBackground.backgroundColor = selected ? HardwayColors.surfaceGray : .clear
-    titleLabel.textColor = selected ? .white : HardwayColors.label
+  /// `amount` is 1.0 when this cell is fully centered (and so sits inside the stationary pill),
+  /// fading to 0.0 as the cell scrolls a full tab-width away from center.
+  func setSelectedness(_ amount: CGFloat) {
+    let clamped = max(0, min(1, amount))
+    titleLabel.font = .systemFont(ofSize: 14, weight: UIFont.Weight(
+      rawValue: UIFont.Weight.regular.rawValue
+        + (UIFont.Weight.bold.rawValue - UIFont.Weight.regular.rawValue) * clamped))
+    accessibilityTraits = clamped >= 0.5 ? [.button, .selected] : [.button]
+    titleLabel.textColor = TabCell.blend(
+      from: .secondaryLabel,
+      to: .label,
+      t: clamped
+    )
+  }
+
+  private static func blend(from a: UIColor, to b: UIColor, t: CGFloat) -> UIColor {
+    return UIColor { traits in
+      var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+      var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+      a.resolvedColor(with: traits).getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+      b.resolvedColor(with: traits).getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+      return UIColor(
+        red: ar + (br - ar) * t,
+        green: ag + (bg - ag) * t,
+        blue: ab + (bb - ab) * t,
+        alpha: aa + (ba - aa) * t
+      )
+    }
   }
 }

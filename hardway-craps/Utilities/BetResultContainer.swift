@@ -9,12 +9,37 @@ import UIKit
 
 class BetResultContainer: UIVisualEffectView {
 
+    private let outlineLayer = CAShapeLayer()
+    private let outlineMask = CAShapeLayer()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outlineLayer.frame = bounds
+        outlineLayer.path = UIBezierPath(
+            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 39.5
+        ).cgPath
+
+        // Leave a gap beneath the overlapping badge, including its rounded corners.
+        // Glass is translucent, so merely placing the border behind it is insufficient.
+        let maskPath = UIBezierPath(rect: bounds)
+        if descriptionContainer.alpha > 0 {
+            let badgeFrame = descriptionContainer.convert(descriptionContainer.bounds, to: self)
+            maskPath.append(UIBezierPath(roundedRect: badgeFrame.insetBy(dx: -1, dy: -1), cornerRadius: 13))
+        }
+        outlineMask.frame = bounds
+        outlineMask.path = maskPath.cgPath
+        CATransaction.commit()
+    }
+
+
     private let bonusLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 14, weight: .heavy)
-        label.textColor = HardwayColors.yellow
+        label.textColor = HardwayColors.winResult
         label.text = "BONUS"
         label.alpha = 0
         return label
@@ -25,7 +50,7 @@ class BetResultContainer: UIVisualEffectView {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 14, weight: .heavy)
-        label.textColor = HardwayColors.yellow
+        label.textColor = HardwayColors.winResult
         label.text = "BONUS"
         label.alpha = 0
         return label
@@ -38,13 +63,13 @@ class BetResultContainer: UIVisualEffectView {
             glassEffect.isInteractive = true
             container = UIVisualEffectView(effect: glassEffect)
         } else {
-            let blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            let blurEffect = UIBlurEffect(style: .systemUltraThinMaterial)
             container = UIVisualEffectView(effect: blurEffect)
         }
         container.translatesAutoresizingMaskIntoConstraints = false
         container.layer.cornerRadius = 12
         container.layer.borderWidth = 1
-        container.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
+        container.layer.borderColor = HardwayColors.primaryText.withAlphaComponent(0.2).cgColor
         container.layer.masksToBounds = true
         container.alpha = 0
         return container
@@ -55,7 +80,7 @@ class BetResultContainer: UIVisualEffectView {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 40, weight: .bold)
-        label.textColor = HardwayColors.yellow
+        label.textColor = HardwayColors.winResult
         label.text = "$0"
         return label
     }()
@@ -75,7 +100,7 @@ class BetResultContainer: UIVisualEffectView {
             self.init(effect: glassEffect)
         } else {
             // Fallback: Use blur effect for older iOS versions
-            let blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            let blurEffect = UIBlurEffect(style: .systemUltraThinMaterial)
             self.init(effect: blurEffect)
         }
     }
@@ -146,9 +171,13 @@ class BetResultContainer: UIVisualEffectView {
         }
         
         // Add subtle border/shine
-        layer.borderWidth = 1
-        layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
-        
+        outlineLayer.fillColor = UIColor.clear.cgColor
+        outlineLayer.strokeColor = HardwayColors.primaryText.withAlphaComponent(0.2).cgColor
+        outlineLayer.lineWidth = 1
+        outlineMask.fillRule = .evenOdd
+        outlineLayer.mask = outlineMask
+        layer.addSublayer(outlineLayer)
+
         // Add shadow for depth
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 4)
@@ -167,9 +196,9 @@ class BetResultContainer: UIVisualEffectView {
         startTime = CACurrentMediaTime()
 
         // Set text color based on win/loss
-        label.textColor = isWin ? HardwayColors.yellow : .systemRed
-        bonusLabel.textColor = isWin ? HardwayColors.yellow : .systemRed
-        descriptionLabel.textColor = isWin ? HardwayColors.yellow : .systemRed
+        label.textColor = isWin ? HardwayColors.winResult : .systemRed
+        bonusLabel.textColor = isWin ? HardwayColors.winResult : .systemRed
+        descriptionLabel.textColor = isWin ? HardwayColors.winResult : .systemRed
 
         // Show/hide bonus label and description container
         bonusLabel.alpha = showBonus ? 1 : 0
@@ -177,6 +206,7 @@ class BetResultContainer: UIVisualEffectView {
         descriptionContainer.alpha = (description != nil) ? 1 : 0
         descriptionLabel.alpha = (description != nil) ? 1 : 0
         descriptionLabel.text = description
+        setNeedsLayout()
 
         // Reset label
         label.text = "$0"

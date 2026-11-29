@@ -131,7 +131,7 @@ extension UIButton {
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         button.backgroundColor = HardwayColors.surfaceGray
-        button.setTitleColor(.white, for: .normal)
+        button.setTitleColor(HardwayColors.primaryText, for: .normal)
         button.layer.cornerRadius = 16
         button.layer.borderWidth = 1.5
         button.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
@@ -139,5 +139,36 @@ extension UIButton {
         button.alpha = initialAlpha
         button.addTarget(target, action: action, for: .touchUpInside)
         return button
+    }
+}
+
+/// A subtle table rule, with a physical-pixel stroke on light surfaces.
+final class GameTableDivider: UIView {
+    private var thicknessConstraint: NSLayoutConstraint!
+
+    init(darkColor: UIColor, axis: NSLayoutConstraint.Axis = .horizontal) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isUserInteractionEnabled = false
+        backgroundColor = HardwayColors.adaptive(.tileBorder, dark: darkColor)
+        thicknessConstraint = axis == .horizontal
+            ? heightAnchor.constraint(equalToConstant: 1)
+            : widthAnchor.constraint(equalToConstant: 1)
+        thicknessConstraint.isActive = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (view: GameTableDivider, _: UITraitCollection) in
+            view.setNeedsLayout()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let thickness: CGFloat = traitCollection.userInterfaceStyle == .light
+            ? 1 / max(traitCollection.displayScale, 1)
+            : 1
+        if abs(thicknessConstraint.constant - thickness) > 0.001 {
+            thicknessConstraint.constant = thickness
+        }
     }
 }

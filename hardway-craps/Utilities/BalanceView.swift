@@ -13,7 +13,7 @@ class BalanceView: UIView {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.text = "$200"
-        label.textColor = .white
+        label.textColor = HardwayColors.primaryText
         label.font = .systemFont(ofSize: 18, weight: .regular)
         label.textAlignment = .left
         return label
@@ -48,6 +48,7 @@ class BalanceView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = .clear
         isAccessibilityElement = true
+        accessibilityIdentifier = "balanceView"
         accessibilityValue = "\(balance)"
 
         addSubview(amountLabel)

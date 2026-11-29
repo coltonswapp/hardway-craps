@@ -69,7 +69,7 @@ final class BaccaratSettingsViewController: BaseSettingsViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
 
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none
 

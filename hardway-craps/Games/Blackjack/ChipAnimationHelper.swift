@@ -226,10 +226,8 @@ final class ChipAnimationHelper {
         containerView.addSubview(chipView)
         chipView.center = betPosition
 
-        // Clear bet after tiny delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
-            control.betAmount = 0
-        }
+        // Settle now; the outgoing chip is an independent visual copy.
+        control.betAmount = 0
 
         // Animate away with random delay
         let randomDelay = Double.random(in: 0...0.15)
@@ -619,9 +617,8 @@ final class ChipAnimationHelper {
         chipView.amount = amount
         chipView.translatesAutoresizingMaskIntoConstraints = true
 
-        // Match SmallBetChip's scaling behavior - 25% larger on iPad
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+        let chipSize = containerView?.layoutMetrics.smallChipSize
+            ?? LayoutMetrics.forActiveWindow.smallChipSize
         chipView.frame = CGRect(x: 0, y: 0, width: chipSize, height: chipSize)
         chipView.isHidden = false
         return chipView

@@ -23,7 +23,7 @@ class CurrentBetView: UIView {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.text = "$0"
-        label.textColor = .white
+        label.textColor = HardwayColors.primaryText
         label.font = .systemFont(ofSize: 18, weight: .regular)
         label.textAlignment = .right
         return label

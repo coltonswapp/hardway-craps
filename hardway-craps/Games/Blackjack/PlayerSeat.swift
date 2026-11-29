@@ -34,7 +34,7 @@ final class PlayerSeat: UIView {
     let image = UIImage(systemName: "checkmark", withConfiguration: config)
     let iv = UIImageView(image: image)
     iv.translatesAutoresizingMaskIntoConstraints = false
-    iv.tintColor = .white
+    iv.tintColor = HardwayColors.primaryText
     iv.contentMode = .scaleAspectFit
     container.addSubview(iv)
 
@@ -65,21 +65,15 @@ final class PlayerSeat: UIView {
 
   // Split hand indicator lines
   private let leftLineView: UIView = {
-    let v = UIView()
-    v.translatesAutoresizingMaskIntoConstraints = false
-    v.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+    let v = GameTableDivider(darkColor: HardwayColors.primaryText.withAlphaComponent(0.2))
     v.isHidden = true
     return v
   }()
-
   private let rightLineView: UIView = {
-    let v = UIView()
-    v.translatesAutoresizingMaskIntoConstraints = false
-    v.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+    let v = GameTableDivider(darkColor: HardwayColors.primaryText.withAlphaComponent(0.2))
     v.isHidden = true
     return v
   }()
-
   // MARK: - Public
 
   /// Chip style for this player's bet controls
@@ -272,14 +266,12 @@ final class PlayerSeat: UIView {
       leftLineView.centerYAnchor.constraint(equalTo: balanceView.centerYAnchor),
       leftLineView.leadingAnchor.constraint(equalTo: handsStackView.leadingAnchor, constant: 20),
       leftLineView.trailingAnchor.constraint(equalTo: balanceView.leadingAnchor, constant: -12),
-      leftLineView.heightAnchor.constraint(equalToConstant: 1),
 
       // Right line: from balance view trailing to hands stack trailing
       rightLineView.centerYAnchor.constraint(equalTo: balanceView.centerYAnchor),
       rightLineView.leadingAnchor.constraint(equalTo: balanceView.trailingAnchor, constant: 12),
       rightLineView.trailingAnchor.constraint(
         equalTo: handsStackView.trailingAnchor, constant: -20),
-      rightLineView.heightAnchor.constraint(equalToConstant: 1),
     ])
   }
 

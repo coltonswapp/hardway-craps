@@ -55,7 +55,7 @@ final class MPInsuranceManager {
     guard let continueButton = context.continueButton else { return }
     isInsurancePhaseActive = true
 
-    continueButton.setTitleColor(.white, for: .normal)
+    continueButton.setTitleColor(HardwayColors.primaryText, for: .normal)
 
     localInsuranceBetAmount = 0
     previousInsuranceBySeat.removeAll()
@@ -172,7 +172,7 @@ final class MPInsuranceManager {
     isInsurancePhaseActive = false
 
     if let continueButton = context.continueButton {
-      continueButton.setTitleColor(.white, for: .normal)
+      continueButton.setTitleColor(HardwayColors.primaryText, for: .normal)
       continueButton.isHidden = true
       continueButton.alpha = 0
     }

@@ -99,6 +99,7 @@ extension CrapsGameplayViewController {
     func handleRollResult(die1: Int, die2: Int, total: Int) {
         let resolution = prepareRollContext(die1: die1, die2: die2, total: total)
         let event = resolution.event
+        showDiceOutcome(die1: die1, die2: die2, total: total, event: event)
         let wasInPointPhase = resolution.wasInPointPhase
         let currentPointNumber = resolution.currentPointBeforeRoll
         let passLineOddsBetAmount = resolution.passLineOddsBetAmount
@@ -153,9 +154,7 @@ extension CrapsGameplayViewController {
         let completionPlan = makePostRollCompletionPlan(
             event: event,
             winningBets: winningBets,
-            dontPassDidLose: dontPassDidLose,
-            passLineBetAmountBeforeOutcome: passLineBetAmountBeforeOutcome,
-            dontPassBetAmountBeforeOutcome: dontPassBetAmountBeforeOutcome
+            dontPassDidLose: dontPassDidLose
         )
         performPostRollCompletion(using: completionPlan)
     }

@@ -11,8 +11,6 @@ class ProgrammaticChipView: UIControl {
     
     // MARK: - Properties
     
-    private static let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    
     let value: Int
     
     private let valueLabel: UILabel = {
@@ -76,8 +74,9 @@ class ProgrammaticChipView: UIControl {
     
     private func setupView(size: CGFloat) {
         backgroundColor = .clear
+        contentMode = .redraw
 
-        let fontSize: CGFloat = Self.isIPad ? size * (18 / 66) : size * (14 / 60)
+        let fontSize = layoutMetrics.chipLabelFontSize(forChipSize: size)
         valueLabel.font = .systemFont(ofSize: fontSize, weight: .bold)
         valueLabel.text = "\(value)"
         valueLabel.textColor = textColor
@@ -104,6 +103,18 @@ class ProgrammaticChipView: UIControl {
         layer.masksToBounds = false
         
         setupGestures()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (chip: ProgrammaticChipView, _: UITraitCollection) in
+            chip.setNeedsDisplay()
+        }
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            guard let self else { return }
+            let renderedSize = min(self.bounds.width, self.bounds.height)
+            let fontSize = renderedSize > 0 ? renderedSize : size
+            self.valueLabel.font = .systemFont(
+                ofSize: metrics.chipLabelFontSize(forChipSize: fontSize), weight: .bold)
+            self.setNeedsDisplay()
+        }
     }
     
     private func setupGestures() {
@@ -180,55 +191,50 @@ class ProgrammaticChipView: UIControl {
         
         // Always draw in a square rect, centered in the actual rect
         // This prevents stretching of the background circle
-        let size = min(rect.width, rect.height)
+        let size = min(bounds.width, bounds.height)
+        guard size > 0 else { return }
         let squareRect = CGRect(
-            x: rect.midX - size / 2,
-            y: rect.midY - size / 2,
+            x: bounds.midX - size / 2,
+            y: bounds.midY - size / 2,
             width: size,
             height: size
         )
         
         let center = CGPoint(x: squareRect.midX, y: squareRect.midY)
         let radius = size / 2
-        let lineWidth: CGFloat = Self.isIPad ? 4.8 : 4.2
-        
-        // Draw background circle in square rect to prevent stretching
+        let metrics = layoutMetrics
+        let lineWidth = metrics.chipStrokeWidth * size / metrics.chipSize
+        let strokeRadius = radius - lineWidth / 2
+
         context.setFillColor(chipBackgroundColor.cgColor)
         context.fillEllipse(in: squareRect)
-        
-        let dashLength: CGFloat = Self.isIPad ? 9 : 8
-        let gapLength: CGFloat = Self.isIPad ? 9 : 8
-        
-        // Calculate stroke radius so outer edge aligns with circle edge
-        // Arc centerline should be at: radius - (lineWidth / 2)
-        // This positions the outer edge of the stroke at the circle's edge
-        let strokeRadius = radius - (lineWidth / 2)
-        
-        // Calculate rotation angle to offset by half a dash cycle
-        // For a circle with radius r, circumference = 2πr
-        // To offset by half cycle (10 points), rotate by: (dashLength / circumference) * 2π radians
-        let circumference = 2 * .pi * strokeRadius
-        let offsetAngle = (dashLength / circumference) * 2 * .pi
-        
-        // Draw ring 1 (first dashed stroke)
+
+        // Fit a whole number of alternating pairs around the rim. Fixed dash
+        // lengths leave a partial cycle at the seam, especially after resizing.
+        let referenceRadius = (metrics.chipSize - metrics.chipStrokeWidth) / 2
+        let pairCount = max(1, Int((2 * .pi * referenceRadius / (2 * metrics.chipDashLength)).rounded()))
+        let segmentAngle = .pi / CGFloat(pairCount)
+
         context.saveGState()
+        defer { context.restoreGState() }
+        context.setLineWidth(lineWidth)
+        context.setLineCap(.butt)
+        context.setLineDash(phase: 0, lengths: [])
+
+        // A continuous base keeps antialiased segment edges from exposing the
+        // chip background. The second color occupies exactly every other arc.
         context.setStrokeColor(ring1Color.cgColor)
-        context.setLineWidth(lineWidth)
-        context.setLineDash(phase: 0, lengths: [dashLength, gapLength])
-        context.addArc(center: center, radius: strokeRadius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        context.addArc(center: center, radius: strokeRadius,
+                       startAngle: 0, endAngle: 2 * .pi, clockwise: false)
         context.strokePath()
-        context.restoreGState()
-        
-        // Draw ring 2 (second dashed stroke, rotated to fill gaps)
-        context.saveGState()
-        context.translateBy(x: center.x, y: center.y)
-        context.rotate(by: offsetAngle) // Rotate by calculated offset angle
-        context.translateBy(x: -center.x, y: -center.y)
+
         context.setStrokeColor(ring2Color.cgColor)
-        context.setLineWidth(lineWidth)
-        context.setLineDash(phase: 0, lengths: [dashLength, gapLength])
-        context.addArc(center: center, radius: strokeRadius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-        context.strokePath()
-        context.restoreGState()
+        for index in 0..<pairCount {
+            let startAngle = CGFloat(index * 2 + 1) * segmentAngle
+            context.addArc(center: center, radius: strokeRadius,
+                           startAngle: startAngle, endAngle: startAngle + segmentAngle,
+                           clockwise: false)
+            context.strokePath()
+        }
     }
 }

@@ -25,6 +25,121 @@ final class CompactPlayerHandView: UIView {
   let handView: BlackjackHandView
 
   private let totalLabel = UILabel()
+  private var hidesCompactTotal = false
+  private var tableCaption: UILabel?
+  private var tableTitle = ""
+  private var tableStatus: String?
+  private var activeAtTable = false
+  private let activeDot: UIView = {
+    let dot = UIView()
+    dot.isHidden = true
+    dot.isUserInteractionEnabled = false
+    dot.layer.cornerRadius = 3
+    return dot
+  }()
+  private let radarRings = [CAShapeLayer(), CAShapeLayer()]
+
+
+  /// Opt-in single-player presentation; multiplayer keeps its existing seat chrome.
+  func configureTableSpot(title: String, status: String? = nil) {
+    tableTitle = title
+    tableStatus = status
+    if tableCaption == nil {
+      let label = UILabel()
+      label.translatesAutoresizingMaskIntoConstraints = false
+      label.font = .systemFont(ofSize: 11, weight: .regular)
+      label.textAlignment = .center
+      label.adjustsFontSizeToFitWidth = true
+      label.minimumScaleFactor = 0.8
+      addSubview(label)
+      NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+        label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+        label.topAnchor.constraint(equalTo: betControl.bottomAnchor, constant: 4),
+        label.heightAnchor.constraint(equalToConstant: 18)
+      ])
+      tableCaption = label
+      addSubview(activeDot)
+      for ring in radarRings {
+        ring.fillColor = UIColor.clear.cgColor
+        ring.lineWidth = 1
+        ring.opacity = 0
+        activeDot.layer.insertSublayer(ring, at: 0)
+      }
+      NotificationCenter.default.addObserver(self, selector: #selector(updateRadarPulse), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+      registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (hand: CompactPlayerHandView, _: UITraitCollection) in
+        hand.updateTableCaption()
+      }
+      constraints.first { $0.firstItem === betControl && $0.firstAttribute == .bottom }?.constant = -26
+      invalidateIntrinsicContentSize()
+    }
+    updateTableCaption()
+  }
+
+  func setActive(_ active: Bool, animated: Bool = true) {
+    guard activeAtTable != active else { return }
+    activeAtTable = active
+    updateTableCaption()
+    updateRadarPulse()
+    let changes = { self.transform = active ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity }
+    if animated && !UIAccessibility.isReduceMotionEnabled {
+      UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut], animations: changes)
+    } else { changes() }
+  }
+
+  private func updateTableCaption() {
+    let prefix = ""
+    tableCaption?.text = prefix + tableTitle + (tableStatus.map { " · " + $0 } ?? "")
+    let text = prefix + tableTitle + (tableStatus.map { " · " + $0 } ?? "")
+    let caption = NSMutableAttributedString(string: text, attributes: [.foregroundColor: HardwayColors.primaryText.withAlphaComponent(activeAtTable ? 0.65 : 0.35)])
+    tableCaption?.attributedText = caption
+    tableCaption?.accessibilityLabel = tableTitle + (activeAtTable ? ", your turn" : "") + (tableStatus.map { ", " + $0 } ?? "")
+    activeDot.isHidden = !activeAtTable
+    activeDot.backgroundColor = HardwayColors.accent
+    for ring in radarRings { ring.strokeColor = HardwayColors.accent.resolvedColor(with: traitCollection).cgColor }
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let caption = tableCaption else { return }
+    let textWidth = min(caption.bounds.width, caption.intrinsicContentSize.width)
+    activeDot.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
+    activeDot.center = CGPoint(x: caption.frame.midX - textWidth / 2 - 9, y: caption.frame.midY)
+    for ring in radarRings {
+      ring.frame = activeDot.bounds
+      ring.path = UIBezierPath(ovalIn: activeDot.bounds.insetBy(dx: -1, dy: -1)).cgPath
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateRadarPulse()
+  }
+
+  @objc private func updateRadarPulse() {
+    guard activeAtTable, window != nil, !UIAccessibility.isReduceMotionEnabled else {
+      radarRings.forEach { $0.removeAnimation(forKey: "radar") }
+      return
+    }
+    for (index, ring) in radarRings.enumerated() where ring.animation(forKey: "radar") == nil {
+      let scale = CABasicAnimation(keyPath: "transform.scale")
+      scale.fromValue = 1
+      scale.toValue = 3.5
+      let opacity = CABasicAnimation(keyPath: "opacity")
+      opacity.fromValue = 0.6
+      opacity.toValue = 0
+      let pulse = CAAnimationGroup()
+      pulse.animations = [scale, opacity]
+      pulse.duration = 1.8
+      pulse.repeatCount = .infinity
+      pulse.beginTime = CACurrentMediaTime() + Double(index) * 0.9
+      pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      ring.add(pulse, forKey: "radar")
+    }
+  }
+  private var betHeightConstraint: NSLayoutConstraint?
+
   private var contentStackView: UIStackView?
 
   var onTap: (() -> Void)? {
@@ -87,8 +202,15 @@ final class CompactPlayerHandView: UIView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  func setDisplaySizeMultiplier(_ multiplier: CGFloat) {
+    guard handView.displaySizeMultiplier != multiplier else { return }
+    handView.setDisplaySizeMultiplier(multiplier)
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
+
   override var intrinsicContentSize: CGSize {
-    CGSize(width: Self.compactHandWidth, height: Self.compactHandHeight)
+    CGSize(width: Self.compactHandWidth, height: (handView.displaySizeMultiplier - 1) * 110 + (tableCaption == nil ? Self.compactHandHeight : Self.compactHandHeight + 24) + (layoutMetrics.usesRegularMetrics ? 15 : 0))
   }
 
   private func setupView() {
@@ -100,7 +222,7 @@ final class CompactPlayerHandView: UIView {
 
     totalLabel.translatesAutoresizingMaskIntoConstraints = false
     totalLabel.font = .systemFont(ofSize: 18, weight: .semibold)
-    totalLabel.textColor = .white
+    totalLabel.textColor = HardwayColors.primaryText
     totalLabel.textAlignment = .center
     totalLabel.text = "0"
     if let bg = Self.debugTotalBackground { totalLabel.backgroundColor = bg }
@@ -127,6 +249,12 @@ final class CompactPlayerHandView: UIView {
       }
     }
 
+    let betHeight = betControl.heightAnchor.constraint(equalToConstant: Self.betControlHeight)
+    betHeightConstraint = betHeight
+    registerForLayoutMetricsChanges { [weak self] metrics in
+      self?.betHeightConstraint?.constant = metrics.usesRegularMetrics ? 55 : Self.betControlHeight
+      self?.invalidateIntrinsicContentSize()
+    }
     NSLayoutConstraint.activate([
       handView.topAnchor.constraint(equalTo: topAnchor),
       handView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -142,7 +270,7 @@ final class CompactPlayerHandView: UIView {
       betControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
       betControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
       betControl.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-      betControl.heightAnchor.constraint(equalToConstant: Self.betControlHeight),
+      betHeight,
 
       contentStackView.bottomAnchor.constraint(equalTo: betControl.topAnchor, constant: -8),
       contentStackView.topAnchor.constraint(equalTo: handView.topAnchor, constant: 8),
@@ -159,7 +287,7 @@ final class CompactPlayerHandView: UIView {
     let visible = handView.visibleCardsForTotal
     let cards = handView.currentCards
     // Show label only when we have 2+ cards; hide for 1 card or less
-    let shouldShow = cards.count >= 2
+    let shouldShow = cards.count >= 2 && !hidesCompactTotal
     totalLabel.isHidden = !shouldShow
     guard shouldShow else { return }
 
@@ -274,7 +402,9 @@ final class CompactPlayerHandView: UIView {
   }
 
   func setTotalsHidden(_ hidden: Bool) {
-    handView.setTotalsHidden(hidden)
+    hidesCompactTotal = hidden
+    handView.setTotalsHidden(true)
+    updateTotalLabel()
   }
 
   func setCardsWithoutAnimation(_ cards: [BlackjackHandView.Card]) {
@@ -295,34 +425,7 @@ final class CompactPlayerHandView: UIView {
     let cardFrame = handView.cardContainer.frame
     let startCenter = CGPoint(x: cardFrame.midX, y: cardFrame.minY - 10)
 
-    let actionLabel = UILabel()
-    actionLabel.text = action
-    actionLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-    actionLabel.textColor = .white
-    actionLabel.textAlignment = .center
-    actionLabel.alpha = 1.0
-    actionLabel.sizeToFit()
-
-    let randomRotation = Double.random(in: -10...10) * .pi / 180.0
-
-    actionLabel.center = startCenter
-    // Start slightly smaller, then scale up as it moves
-    actionLabel.transform = CGAffineTransform(rotationAngle: randomRotation)
-      .concatenating(CGAffineTransform(scaleX: 0.8, y: 0.8))
-    addSubview(actionLabel)
-
-    UIView.animate(
-        withDuration: 1.2, delay: 0, options: [.curveEaseOut],
-      animations: {
-        // Scale up to slightly larger than normal, then fade out
-        actionLabel.transform = CGAffineTransform(rotationAngle: randomRotation)
-          .concatenating(CGAffineTransform(translationX: 0, y: -25))
-          .concatenating(CGAffineTransform(scaleX: 2.0, y: 2.0))
-        actionLabel.alpha = 0.0
-      }
-    ) { _ in
-      actionLabel.removeFromSuperview()
-    }
+    FloatingCallout.show(action, in: self, at: startCenter)
   }
 
   // MARK: - Touch handling (tap-to-hit, same as PlayerHandView)

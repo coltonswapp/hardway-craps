@@ -15,7 +15,7 @@ class PlayerTypesViewController: UIViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = HardwayColors.canvas
         title = "Player Types"
         
         setupScrollView()
@@ -24,7 +24,7 @@ class PlayerTypesViewController: UIViewController {
     
     private func setupScrollView() {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.backgroundColor = .black
+        scrollView.backgroundColor = HardwayColors.canvas
         
         contentView.translatesAutoresizingMaskIntoConstraints = false
         
@@ -55,14 +55,14 @@ class PlayerTypesViewController: UIViewController {
         let headerLabel = UILabel()
         headerLabel.text = "Understanding Your Play Style"
         headerLabel.font = .systemFont(ofSize: 24, weight: .bold)
-        headerLabel.textColor = .white
+        headerLabel.textColor = HardwayColors.primaryText
         headerLabel.numberOfLines = 0
         headerLabel.textAlignment = .center
         
         let descriptionLabel = UILabel()
         descriptionLabel.text = "Your gameplay is analyzed based on bet types, sizing, and behavior patterns. Each session receives a player type classification."
         descriptionLabel.font = .systemFont(ofSize: 16, weight: .regular)
-        descriptionLabel.textColor = .lightGray
+        descriptionLabel.textColor = HardwayColors.label
         descriptionLabel.numberOfLines = 0
         descriptionLabel.textAlignment = .center
         
@@ -156,13 +156,13 @@ class PlayerTypesViewController: UIViewController {
         let titleLabel = UILabel()
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = HardwayColors.primaryText
         titleLabel.numberOfLines = 0
         
         let descriptionLabel = UILabel()
         descriptionLabel.text = description
         descriptionLabel.font = .systemFont(ofSize: 16, weight: .regular)
-        descriptionLabel.textColor = .lightGray
+        descriptionLabel.textColor = HardwayColors.label
         descriptionLabel.numberOfLines = 0
         
         let characteristicsStack = UIStackView()

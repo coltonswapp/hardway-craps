@@ -31,7 +31,7 @@ class SpecialtyControl: PlainControl {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
     label.font = .systemFont(ofSize: 12, weight: .regular)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.5)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.5))
     return label
   }()
 
@@ -46,6 +46,7 @@ class SpecialtyControl: PlainControl {
   }()
 
   private var labelStackCenterYConstraint: NSLayoutConstraint?
+  private var stackedHeightConstraint: NSLayoutConstraint?
 
   var specialtyTitle: String? {
     get { titleLabel.text }
@@ -87,15 +88,21 @@ class SpecialtyControl: PlainControl {
 
     labelStackCenterYConstraint = labelStack.centerYAnchor.constraint(equalTo: centerYAnchor)
 
-    let controlHeight: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 78 : 58
     var constraints: [NSLayoutConstraint] = [
       labelStack.centerXAnchor.constraint(equalTo: centerXAnchor),
       labelStackCenterYConstraint!,
     ]
     if usesFixedControlHeight {
-      constraints.append(heightAnchor.constraint(equalToConstant: controlHeight))
+      let height = heightAnchor.constraint(equalToConstant: layoutMetrics.stackedControlHeight)
+      stackedHeightConstraint = height
+      constraints.append(height)
     }
     NSLayoutConstraint.activate(constraints)
+  }
+
+  override func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+    super.applyLayoutMetrics(metrics)
+    stackedHeightConstraint?.constant = metrics.stackedControlHeight
   }
 
   override func configureBetViewConstraints() {

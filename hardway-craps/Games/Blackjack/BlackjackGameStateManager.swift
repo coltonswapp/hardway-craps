@@ -23,6 +23,8 @@ final class BlackjackGameStateManager {
 
     /// Per-hand state for every hand the player holds (primary + any split hands).
     struct PlayerHand {
+        let id = UUID()
+        var startingHandIndex: Int = 0
         var bet: Int
         var hasHit: Bool
         var hasStood: Bool
@@ -30,6 +32,7 @@ final class BlackjackGameStateManager {
         var busted: Bool
         var isFromSplit: Bool
         var doubleDownCardIndex: Int?
+        var completedCards: [BlackjackHandView.Card]?
 
         init(bet: Int = 0,
              hasHit: Bool = false,
@@ -74,7 +77,7 @@ final class BlackjackGameStateManager {
     private(set) var activeHandIndex: Int = 0 {
         didSet {
             if oldValue != activeHandIndex {
-                delegate?.splitStateDidChange(isSplit: isSplit, activeHandIndex: activeHandIndex)
+                delegate?.splitStateDidChange(isSplit: hasMultipleHands, activeHandIndex: activeHandIndex)
             }
         }
     }
@@ -82,7 +85,29 @@ final class BlackjackGameStateManager {
     private(set) var hasInsuranceBeenChecked: Bool = false
 
     /// True whenever the player has more than one hand in play.
-    var isSplit: Bool { playerHands.count > 1 }
+    var hasMultipleHands: Bool { playerHands.count > 1 }
+    var isSplit: Bool { playerHands.contains { $0.isFromSplit } }
+
+    func canAddSplitHand(at index: Int) -> Bool {
+        guard playerHands.indices.contains(index) else { return false }
+        let group = playerHands[index].startingHandIndex
+        return playerHands.filter { $0.startingHandIndex == group }.count < Self.maxHands
+    }
+
+    /// Begin a round with independent starting hands in table order.
+    func beginRound(bets: [Int], startingSpotIndices: [Int]? = nil) {
+        precondition((1...3).contains(bets.count) && bets.allSatisfy { $0 > 0 })
+        let spots = startingSpotIndices ?? Array(bets.indices)
+        precondition(spots.count == bets.count)
+        playerHands = bets.enumerated().map { index, bet in
+            var hand = PlayerHand(bet: bet)
+            hand.startingHandIndex = spots[index]
+            return hand
+        }
+        activeHandIndex = 0
+        hasInsuranceBeenChecked = false
+        delegate?.splitStateDidChange(isSplit: hasMultipleHands, activeHandIndex: 0)
+    }
 
     // MARK: - Legacy accessors (read from the active hand)
 
@@ -188,7 +213,7 @@ final class BlackjackGameStateManager {
         // Preserve the primary hand's bet on the new sibling.
         let primaryBet = playerHands.first?.bet ?? 0
         playerHands = [
-            PlayerHand(bet: primaryBet),
+            PlayerHand(bet: primaryBet, isFromSplit: true),
             PlayerHand(bet: primaryBet, isFromSplit: true),
         ]
         activeHandIndex = 0
@@ -200,10 +225,11 @@ final class BlackjackGameStateManager {
     /// Returns the index of the newly-inserted hand, or nil if the max is reached.
     @discardableResult
     func appendSplitHand(fromHandIndex sourceIndex: Int, bet: Int) -> Int? {
-        guard playerHands.count < Self.maxHands else { return nil }
-        guard sourceIndex >= 0 && sourceIndex < playerHands.count else { return nil }
+        guard canAddSplitHand(at: sourceIndex) else { return nil }
         let insertionIndex = sourceIndex + 1
-        let newHand = PlayerHand(bet: bet, isFromSplit: true)
+        playerHands[sourceIndex].isFromSplit = true
+        var newHand = PlayerHand(bet: bet, isFromSplit: true)
+        newHand.startingHandIndex = playerHands[sourceIndex].startingHandIndex
         playerHands.insert(newHand, at: insertionIndex)
         delegate?.splitStateDidChange(isSplit: true, activeHandIndex: activeHandIndex)
         delegate?.playerActionStateDidChange()
@@ -265,7 +291,7 @@ final class BlackjackGameStateManager {
 
     /// Check if every hand is done (stood or busted). Meaningful only when split.
     func areAllSplitHandsDone() -> Bool {
-        guard isSplit else { return false }
+        guard hasMultipleHands else { return false }
         return playerHands.allSatisfy { $0.isComplete }
     }
 
@@ -279,6 +305,30 @@ final class BlackjackGameStateManager {
         return nil
     }
 
+    struct Outcome {
+        let isWin: Bool
+        let isPush: Bool
+        let isBlackjack: Bool
+        let playerTotal: Int
+        let dealerTotal: Int
+        var winOdds: Double { isBlackjack ? 1.5 : 1 }
+        func credit(for bet: Int, retainingStake: Bool = false) -> Int {
+            let returnedStake = retainingStake ? 0 : bet
+            return isWin ? returnedStake + Int(Double(bet) * winOdds) : isPush ? returnedStake : 0
+        }
+    }
+
+    func evaluate(playerCards: [BlackjackHandView.Card], dealerCards: [BlackjackHandView.Card], isFromSplit: Bool, busted: Bool = false) -> Outcome {
+        let player = calculateHandTotal(cards: playerCards)
+        let dealer = calculateHandTotal(cards: dealerCards)
+        let natural = !isFromSplit && isBlackjack(cards: playerCards)
+        let dealerNatural = isBlackjack(cards: dealerCards)
+        let loses = busted || player > 21
+        let push = !loses && ((natural && dealerNatural) || (!natural && !dealerNatural && player == dealer))
+        let win = !loses && !push && !dealerNatural && (natural || dealer > 21 || player > dealer)
+        return Outcome(isWin: win, isPush: push, isBlackjack: natural, playerTotal: player, dealerTotal: dealer)
+    }
+
     // MARK: - Game State Queries
 
     /// Check if player can split (exactly two cards of the same rank, enough balance,
@@ -287,7 +337,7 @@ final class BlackjackGameStateManager {
         guard cards.count == 2 else { return false }
         guard cards[0].rank == cards[1].rank else { return false }
         guard balance >= betAmount else { return false }
-        guard playerHands.count < Self.maxHands else { return false }
+        guard canAddSplitHand(at: activeHandIndex) else { return false }
         return true
     }
 

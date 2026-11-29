@@ -27,6 +27,66 @@ enum WinningsAnimationDirection {
 
 class PlainControl: UIControl, BetDropTarget, BetDragSource {
 
+    var usesThemeAppearance = false
+    private let themeOutlineLayer = CAShapeLayer()
+
+    private func updateThemeOutlinePath() {
+        guard usesThemeAppearance else { return }
+        let inset = themeOutlineLayer.lineWidth / 2
+        themeOutlineLayer.frame = bounds
+        // A single path draws both fill and stroke, keeping their rounded edges identical.
+        themeOutlineLayer.path = UIBezierPath(
+            roundedRect: bounds.insetBy(dx: inset, dy: inset),
+            cornerRadius: max(0, min(layer.cornerRadius, min(bounds.width, bounds.height) / 2) - inset)
+        ).cgPath
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateThemeOutlinePath()
+        CATransaction.commit()
+    }
+
+    private var themePressed = false
+    private var themeDropTarget = false
+    private var themeRemovalDisabled = false
+
+    override var isEnabled: Bool {
+        didSet { refreshThemeAppearance() }
+    }
+
+    func refreshThemeAppearance() {
+        guard usesThemeAppearance else { return }
+        if traitCollection.userInterfaceStyle == .light {
+            let theme = HardwayLightTheme.current
+            let tokens: (HardwayLightTheme.Token, HardwayLightTheme.Token, HardwayLightTheme.Token)
+            switch true {
+            case !isEnabled || themeRemovalDisabled: tokens = (.disabledFill, .disabledBorder, .disabledText)
+            case themeDropTarget: tokens = (.dropFill, .dropBorder, .dropText)
+            case themePressed: tokens = (.pressedFill, .pressedBorder, .pressedText)
+            case betAmount > 0 || oddsAmount > 0: tokens = (.wagerFill, .wagerBorder, .wagerText)
+            default: tokens = (.tileFill, .tileBorder, .tileText)
+            }
+            themeOutlineLayer.fillColor = theme.color(tokens.0).cgColor
+            themeOutlineLayer.strokeColor = theme.color(tokens.1).cgColor
+            titleLabel.textColor = theme.color(tokens.2)
+        } else {
+            themeOutlineLayer.fillColor = (themeRemovalDisabled ? background.withAlphaComponent(0.5) : background).resolvedColor(with: traitCollection).cgColor
+            titleLabel.textColor = themeRemovalDisabled ? labelColor.withAlphaComponent(0.5) : labelColor
+            themeOutlineLayer.strokeColor = (themeDropTarget ? UIColor.systemBlue.withAlphaComponent(0.4) : HardwayColors.controlBorder).resolvedColor(with: traitCollection).cgColor
+        }
+        // CALayer's border renders over child views. Keep the outline below wager chips.
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        if themeOutlineLayer.superlayer == nil {
+            layer.insertSublayer(themeOutlineLayer, at: 0)
+        }
+        themeOutlineLayer.lineWidth = themeDropTarget ? 2 : 1
+        updateThemeOutlinePath()
+    }
+
     let background: UIColor = HardwayColors.surfaceGray
     let labelColor: UIColor = HardwayColors.label
 
@@ -38,11 +98,11 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        // iPhone: 18pt, iPad: 22.5pt
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        label.font = .systemFont(ofSize: isIPad ? 22.5 : 18, weight: .regular)
+        label.font = .systemFont(ofSize: 18, weight: .regular)
         return label
     }()
+
+    private var heightConstraint: NSLayoutConstraint?
 
     private(set) var betView: BetChipView!
     private var originalTransform: CGAffineTransform = .identity
@@ -80,6 +140,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     
     private var titleCenterXConstraint: NSLayoutConstraint?
     private var titleLeadingConstraint: NSLayoutConstraint?
+    private var titleCenterYConstraint: NSLayoutConstraint?
 
     var betAmount: Int {
         get {
@@ -168,6 +229,9 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Used for compact bet controls where we want the animated shift behavior.
     var shouldAnimateTitleShift: Bool = false
 
+    /// TriZone horizontal zone layout: chip centered above the control, title shifts down when a bet is placed.
+    var usesTopCenterChipLayout: Bool = false
+
     /// Direction for winnings chip animation. Default is .trailing (30 points from the trailing edge)
     var winningsAnimationDirection: WinningsAnimationDirection = .trailing
 
@@ -187,22 +251,7 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Offset for original bet winnings animation (separate from odds bet)
     /// Adjusts based on whether odds exist and bet chip has been shifted
     var originalBetWinningsOffset: CGPoint {
-        // Base offset: 20 points to the left of bet chip center
-        let baseOffset: CGFloat = -30
-        
-        // If odds exist in horizontal layout, bet chip is shifted left by 22 points
-        // (from -8 to -30 trailing constraint)
-        // Adjust offset to account for the shifted position
-        if let stack = oddsBetStack,
-           stack.oddsAmount > 0,
-           stack.layout == .horizontal {
-            // Bet chip is shifted left, so winnings should appear further left
-            // to maintain visual separation from both bet and odds chips
-            return CGPoint(x: baseOffset - 20, y: 0) // -30 total: further left when odds exist
-        }
-        
-        // No odds or vertical layout: use base offset
-        return CGPoint(x: baseOffset, y: 0)
+        return CGPoint(x: -30, y: 0)
     }
     
     /// Offset for odds bet winnings animation (can be customized separately)
@@ -229,12 +278,35 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         titleLabel.addShimmerEffect()
     }
     
+    #if DEBUG
+    func applyThemePreview(fill: UIColor, border: UIColor, text: UIColor) {
+        if usesThemeAppearance {
+            backgroundColor = .clear
+            layer.borderWidth = 0
+            themeOutlineLayer.fillColor = fill.resolvedColor(with: traitCollection).cgColor
+            themeOutlineLayer.strokeColor = border.resolvedColor(with: traitCollection).cgColor
+            themeOutlineLayer.lineWidth = 1
+            updateThemeOutlinePath()
+        } else {
+            backgroundColor = fill
+            layer.borderColor = border.cgColor
+            layer.borderWidth = 1
+        }
+        titleLabel.textColor = text
+    }
+    #endif
+
     func stopTitleShimmer() {
         titleLabel.removeShimmerEffect()
     }
     
     /// Set the disabled/tinted appearance when bet cannot be removed
     func setBetRemovalDisabled(_ disabled: Bool) {
+        themeRemovalDisabled = disabled
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            return
+        }
         if disabled {
             // Tint the control to show it's disabled
             UIView.animate(withDuration: 0.2) {
@@ -253,9 +325,10 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Optional multiplayer chip style. If provided, uses MPSmallBetChip instead of SmallBetChip.
     var mpChipStyle: MPSmallBetChipStyle?
 
-    init(title: String? = nil, mpChipStyle: MPSmallBetChipStyle? = nil) {
+    init(title: String? = nil, mpChipStyle: MPSmallBetChipStyle? = nil, usesTopCenterChipLayout: Bool = false) {
         self.title = title
         self.mpChipStyle = mpChipStyle
+        self.usesTopCenterChipLayout = usesTopCenterChipLayout
         super.init(frame: .zero)
         setupView()
     }
@@ -293,11 +366,9 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         // Add the default height constraint (subclasses that want flexible
         // height can override wantsDefaultHeightConstraint to return false)
         if wantsDefaultHeightConstraint {
-            // iPhone: 50pt, iPad: 65pt
-            let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-            let height: CGFloat = isIPad ? 65 : 50
-            let heightConstraint = heightAnchor.constraint(equalToConstant: height)
+            let heightConstraint = heightAnchor.constraint(equalToConstant: layoutMetrics.plainControlHeight)
             heightConstraint.priority = .defaultHigh
+            self.heightConstraint = heightConstraint
             NSLayoutConstraint.activate([heightConstraint])
         }
         
@@ -305,10 +376,19 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
             // Create constraints for title alignment
             titleCenterXConstraint = titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor)
             titleLeadingConstraint = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
-            NSLayoutConstraint.activate([
-                titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-            ])
-            updateTitleConstraints()
+
+            if usesTopCenterChipLayout {
+                titleCenterYConstraint = titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+                NSLayoutConstraint.activate([
+                    titleCenterXConstraint!,
+                    titleCenterYConstraint!,
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+                ])
+                updateTitleConstraints()
+            }
         }
 
         // Apply bet view constraints (can be overridden by subclasses)
@@ -337,6 +417,18 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         if !supportsOdds {
             addTarget(self, action: #selector(handleTap), for: .touchUpInside)
         }
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.applyLayoutMetrics(metrics)
+        }
+    }
+
+    func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        if !usesCustomTitleLayout {
+            titleLabel.font = .systemFont(ofSize: metrics.titleFontSize, weight: .regular)
+        }
+        heightConstraint?.constant = metrics.plainControlHeight
+        updateTitleAlignment()
     }
     
     private func updateTitleConstraints() {
@@ -369,8 +461,12 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Update title alignment based on whether any bets exist (including odds)
     /// If any bet is present, align left; otherwise, align centered
     private func updateTitleAlignment() {
-        // On iPad, don't animate title - there's plenty of space
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if usesTopCenterChipLayout {
+            updateTopCenterChipTitleAlignment()
+            return
+        }
+
+        if layoutMetrics.skipsTitleShiftAnimation {
             titleAlignment = .centered
             betAmountDidChange()
             syncUITestBetAccessibility()
@@ -394,8 +490,23 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         syncUITestBetAccessibility()
     }
 
+    private func updateTopCenterChipTitleAlignment() {
+        let hasBet = betAmount > 0
+
+        UIView.animate(
+            withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 1.0,
+            options: [.curveEaseInOut, .allowUserInteraction]
+        ) {
+            self.titleCenterYConstraint?.constant = hasBet ? 6 : 0
+            self.layoutIfNeeded()
+        }
+        betAmountDidChange()
+        syncUITestBetAccessibility()
+    }
+
     /// Line and odds amounts for UI tests (`accessibilityValue`): `"\(line)"` or `"\(line)|\(odds)"`.
     private func syncUITestBetAccessibility() {
+        refreshThemeAppearance()
         let line = betAmount
         let odds = oddsAmount
         if odds > 0 {
@@ -468,10 +579,17 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     /// Override this method in subclasses to customize betView positioning
     /// Default implementation places betView on the trailing edge, vertically centered
     func configureBetViewConstraints() {
-        NSLayoutConstraint.activate([
-            betView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            betView.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
+        if usesTopCenterChipLayout {
+            NSLayoutConstraint.activate([
+                betView.centerXAnchor.constraint(equalTo: centerXAnchor),
+                betView.topAnchor.constraint(equalTo: topAnchor, constant: -12),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                betView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                betView.centerYAnchor.constraint(equalTo: centerYAnchor)
+            ])
+        }
     }
 
     @objc private func handleTap() {
@@ -574,12 +692,16 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     @objc private func touchDown() {
+        themePressed = true
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.transform = CGAffineTransform(scaleX: 0.98, y: 0.98)
         }
     }
 
     @objc private func touchUp() {
+        themePressed = false
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction]) {
             self.transform = .identity
         }
@@ -602,10 +724,14 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
         return superview.convert(betView.center, to: view)
     }
 
-    /// Position of the **main** bet chip (`betView`), ignoring the free-odds stack.
-    /// Use for line/place-bet collection, line-bet loss, and animations that must not snap to the odds chip
-    /// when `oddsAmount > 0` (see `getBetViewPosition`, which follows the odds chip when odds exist).
+    /// Position of the **main** line bet chip, ignoring the free-odds chip.
+    /// When `oddsBetStack` is active the visible line bet is `OddsBetStack.betChip`; `betView` is hidden.
+    /// Use for line-bet loss and other animations that must not snap to the odds chip when `oddsAmount > 0`
+    /// (see `getBetViewPosition`, which follows the odds chip when odds exist).
     func getBaseBetViewPosition(in view: UIView) -> CGPoint {
+        if let stack = oddsBetStack {
+            return stack.getBetPosition(in: view)
+        }
         guard let superview = betView.superview else { return .zero }
         return superview.convert(betView.center, to: view)
     }
@@ -748,6 +874,12 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     func highlightAsDropTarget() {
+        themeDropTarget = true
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            HapticsHelper.superLightHaptic()
+            return
+        }
         // Save original border properties before changing them
         originalBorderWidth = layer.borderWidth
         originalBorderColor = layer.borderColor
@@ -764,6 +896,11 @@ class PlainControl: UIControl, BetDropTarget, BetDragSource {
     }
 
     func unhighlightAsDropTarget() {
+        themeDropTarget = false
+        if usesThemeAppearance {
+            refreshThemeAppearance()
+            return
+        }
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
 //            self.backgroundColor = self.background

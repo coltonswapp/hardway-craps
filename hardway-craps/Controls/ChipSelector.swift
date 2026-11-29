@@ -39,10 +39,14 @@ class ChipSelector: UIView, BetDropTarget {
         return sv
     }()
 
+    private static let selectionIndicatorColor = UIColor { traits in
+        traits.userInterfaceStyle == .light ? .black : HardwayColors.accent.resolvedColor(with: traits)
+    }
+
     private let selectionIndicator: UIView = {
         let view = UIView()
         view.translatesAutoresizingMaskIntoConstraints = false
-        view.backgroundColor = HardwayColors.yellow
+        view.backgroundColor = ChipSelector.selectionIndicatorColor
         view.layer.cornerRadius = 2.5
         view.alpha = 0
         return view
@@ -54,15 +58,15 @@ class ChipSelector: UIView, BetDropTarget {
     private var hasInitializedIndicator = false
 
     private(set) var chipValues: [Int]
-    let chipSize: CGFloat
+    private(set) var chipSize: CGFloat
 
-    /// Chip size for gameplay chip selector: 60pt on iPhone, 66pt on iPad.
-    static var chipSizeForDevice: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 66 : 60
+    /// Default size for a selector that is not in a window yet; re-applied on attach.
+    static func chipSize() -> CGFloat {
+        LayoutMetrics.forActiveWindow.chipSize
     }
 
     init(chipValues: [Int] = [1, 5, 25, 50, 100], chipSize: CGFloat? = nil) {
-        let size = chipSize ?? ChipSelector.chipSizeForDevice
+        let size = chipSize ?? ChipSelector.chipSize()
         self.chipValues = chipValues
         self.chipSize = size
         super.init(frame: .zero)
@@ -93,8 +97,7 @@ class ChipSelector: UIView, BetDropTarget {
         addSubview(selectionIndicator)
         addSubview(stackView)
 
-        // Scale overlap with chip size — less overlap on iPad so chips don't crowd
-        let overlapFraction: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? (14.0 / 66.0) : (22.0 / 60.0)
+        let overlapFraction = layoutMetrics.chipOverlapFraction
         stackView.spacing = -chipSize * overlapFraction
         
         // Prevent compression - resist being compressed below our minimum size
@@ -118,7 +121,51 @@ class ChipSelector: UIView, BetDropTarget {
         isAccessibilityElement = false
 
         setupChips()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (selector: ChipSelector, _: UITraitCollection) in
+            selector.applyThemePalette()
+        }
         BetDragManager.shared.registerDropTarget(self)
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.applyLayoutMetrics(metrics)
+        }
+    }
+
+    var chipRowCenterYAnchor: NSLayoutYAxisAnchor { stackView.centerYAnchor }
+
+    var maximumChipSize: CGFloat? {
+        didSet {
+            if oldValue != maximumChipSize {
+                applyLayoutMetrics(layoutMetrics)
+            }
+        }
+    }
+
+    private func resolvedChipSize(for metrics: LayoutMetrics) -> CGFloat {
+        min(metrics.chipSize, maximumChipSize ?? metrics.chipSize)
+    }
+
+    var chipOverlap: CGFloat? {
+        didSet {
+            guard oldValue != chipOverlap else { return }
+            updateChipSpacing()
+        }
+    }
+
+    private func updateChipSpacing() {
+        stackView.spacing = -(chipOverlap ?? chipSize * layoutMetrics.chipOverlapFraction)
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        updateChipSpacing()
+
+        let newSize = resolvedChipSize(for: metrics)
+        guard newSize != chipSize else { return }
+        chipSize = newSize
+        updateChipSpacing()
+        swapChips(to: chipValues)
+        invalidateIntrinsicContentSize()
     }
     
     deinit {
@@ -126,7 +173,7 @@ class ChipSelector: UIView, BetDropTarget {
     }
 
     private func setupChips() {
-        let colorSet = ChipColorSet.current
+        let colorSet = themedChipColors
         for (index, value) in chipValues.enumerated() {
             let chip = ProgrammaticChipView(value: value, size: chipSize, colorSet: colorSet)
             chip.tag = index
@@ -152,17 +199,21 @@ class ChipSelector: UIView, BetDropTarget {
 
     override var intrinsicContentSize: CGSize {
         let numberOfChips = CGFloat(chipValues.count)
-        let overlapFraction: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? (14.0 / 66.0) : (22.0 / 60.0)
-        let overlap = chipSize * overlapFraction
+        let overlap = -stackView.spacing
         let width = (chipSize * numberOfChips) - (overlap * (numberOfChips - 1))
         let height = chipSize + 13
         return CGSize(width: width, height: height)
     }
 
     override func layoutSubviews() {
+        let metrics = layoutMetrics
+        if abs(resolvedChipSize(for: metrics) - chipSize) > 0.5 {
+            applyLayoutMetrics(metrics)
+        }
+
         super.layoutSubviews()
 
-        // Update indicator position whenever layout changes (including rotation)
+        // Keep the selection anchor current when chips are replaced or selected.
         if hasInitializedIndicator {
             // Already initialized - just update position for current layout
             if let index = chipControls.firstIndex(where: { $0.value == selectedValue }) {
@@ -179,15 +230,7 @@ class ChipSelector: UIView, BetDropTarget {
         
         guard let index = chipControls.firstIndex(where: { $0.value == selectedValue }) else { return }
         
-        let targetChip = chipControls[index]
-        
-        // Check if chip has valid frame
-        guard targetChip.frame.width > 0 && targetChip.frame.height > 0 else {
-            // Frames not ready yet, will retry on next layout
-            return
-        }
-        
-        // Frames are ready, initialize indicator
+        // Anchor directly to the chip; its frame can settle during the first layout.
         hasInitializedIndicator = true
         moveIndicatorToChip(at: index, animated: false)
     }
@@ -209,18 +252,15 @@ class ChipSelector: UIView, BetDropTarget {
     }
 
     private func moveIndicatorToChip(at index: Int, animated: Bool) {
-        guard index < chipControls.count, let constraint = indicatorCenterXConstraint else { return }
-
+        guard chipControls.indices.contains(index) else { return }
         let targetChip = chipControls[index]
-        
-        // Ensure chip has a valid frame before positioning indicator
-        guard targetChip.frame.width > 0 && targetChip.frame.height > 0 else { return }
 
-        // Convert the chip's center to the selector's coordinate system
-        let chipCenterInStackView = CGPoint(x: targetChip.frame.midX, y: targetChip.frame.midY)
-        let chipCenterInSelectorView = stackView.convert(chipCenterInStackView, to: self)
-
-        constraint.constant = chipCenterInSelectorView.x
+        // Follow Auto Layout rather than sampling frames before the stack settles.
+        if indicatorCenterXConstraint?.secondItem as? UIView !== targetChip {
+            indicatorCenterXConstraint?.isActive = false
+            indicatorCenterXConstraint = selectionIndicator.centerXAnchor.constraint(equalTo: targetChip.centerXAnchor)
+            indicatorCenterXConstraint?.isActive = true
+        }
 
         if animated {
             UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: .curveEaseInOut) {
@@ -229,7 +269,7 @@ class ChipSelector: UIView, BetDropTarget {
             }
         } else {
             selectionIndicator.alpha = 1
-            layoutIfNeeded()
+            setNeedsLayout()
         }
 
         syncSelectedChipAccessibility()
@@ -326,11 +366,28 @@ class ChipSelector: UIView, BetDropTarget {
     }
 
 
+    private var themedChipColors: ChipColorSet {
+        #if DEBUG
+        if traitCollection.userInterfaceStyle == .light
+            && UserDefaults.standard.bool(forKey: "LightThemeChipPaletteOverride") {
+            return HardwayLightTheme.current.chips
+        }
+        #endif
+        return ChipColorSet.current
+    }
+
+    func applyThemePalette() {
+        let colors = themedChipColors
+        for chip in chipControls { colors.apply(to: chip) }
+        selectionIndicator.backgroundColor = ChipSelector.selectionIndicatorColor
+    }
+
     /// Update the chip color set for all chips in the selector
     func updateColorSet(_ colorSet: ChipColorSet) {
         print("🎨 [ChipSelector] updateColorSet called with color: '\(colorSet.name)', chipControls count: \(chipControls.count)")
         // Update UserDefaults so ChipColorSet.current reflects the new color
         UserDefaults.standard.set(colorSet.name, forKey: "ChipColorSetName")
+        UserDefaults.standard.set(false, forKey: "LightThemeChipPaletteOverride")
         
         // Update all existing chips with the new color set
         for chip in chipControls {
@@ -338,7 +395,7 @@ class ChipSelector: UIView, BetDropTarget {
         }
         
         // Update selection indicator color if needed
-        selectionIndicator.backgroundColor = colorSet.textColor
+        selectionIndicator.backgroundColor = ChipSelector.selectionIndicatorColor
         print("   ✅ Applied color set to \(chipControls.count) chips")
     }
 
@@ -355,7 +412,7 @@ class ChipSelector: UIView, BetDropTarget {
         chipControls = []
         stackView.arrangedSubviews.forEach { stackView.removeArrangedSubview($0); $0.removeFromSuperview() }
 
-        let colorSet = ChipColorSet.current
+        let colorSet = themedChipColors
         for (index, value) in newValues.enumerated() {
             let chip = ProgrammaticChipView(value: value, size: chipSize, colorSet: colorSet)
             chip.tag = index

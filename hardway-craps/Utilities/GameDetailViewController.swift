@@ -34,7 +34,7 @@ final class GameDetailViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = HardwayColors.canvas
         title = "Game Details"
 
         setupLayout()
@@ -53,21 +53,28 @@ final class GameDetailViewController: UIViewController {
         scrollView.addSubview(contentView)
         contentView.addSubview(stackView)
 
+        // Match UITableView-style layout (e.g. AppSettingsViewController): extend under the navigation bar
+        // so content scrolls beneath it; safe-area padding comes from automatic content inset adjustment.
+        let preferredWidth = stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            preferredWidth,
+            stackView.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            contentView.topAnchor.constraint(equalTo: scrollView.topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
-            contentView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+            contentView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            contentView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
 
             stackView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            stackView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stackView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            stackView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            stackView.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            stackView.trailingAnchor.constraint(lessThanOrEqualTo: contentView.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             stackView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16)
         ])
     }
@@ -75,7 +82,7 @@ final class GameDetailViewController: UIViewController {
     private func populateContent() {
         let headerLabel = UILabel()
         headerLabel.text = session.formattedDate
-        headerLabel.textColor = .lightGray
+        headerLabel.textColor = HardwayColors.label
         headerLabel.font = .systemFont(ofSize: 13, weight: .medium)
         stackView.addArrangedSubview(headerLabel)
 
@@ -112,7 +119,7 @@ final class GameDetailViewController: UIViewController {
 
         let titleLabel = UILabel()
         titleLabel.text = title
-        titleLabel.textColor = .white
+        titleLabel.textColor = HardwayColors.primaryText
         titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         wrapper.addArrangedSubview(titleLabel)
 
@@ -143,6 +150,15 @@ final class GameDetailViewController: UIViewController {
     }
 
     private func makeStatRow(_ stats: [(String, String)]) -> UIStackView {
+        if stats.count > 3 {
+            let grid = UIStackView(arrangedSubviews: [
+                makeStatRow(Array(stats.prefix(2))),
+                makeStatRow(Array(stats.dropFirst(2)))
+            ])
+            grid.axis = .vertical
+            grid.spacing = 16
+            return grid
+        }
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = 8
@@ -206,7 +222,7 @@ final class GameDetailViewController: UIViewController {
 
             let chartContainer = UIView()
             chartContainer.translatesAutoresizingMaskIntoConstraints = false
-            chartContainer.heightAnchor.constraint(equalToConstant: 220).isActive = true
+            chartContainer.heightAnchor.constraint(equalToConstant: 300).isActive = true
 
             let chartView = GameDetailChartView(
                 balanceHistory: session.balanceHistoryValue,
@@ -264,7 +280,7 @@ final class GameDetailViewController: UIViewController {
             if isCraps {
                 let histogramContainer = UIView()
                 histogramContainer.translatesAutoresizingMaskIntoConstraints = false
-                histogramContainer.heightAnchor.constraint(equalToConstant: 220).isActive = true
+                histogramContainer.heightAnchor.constraint(equalToConstant: 300).isActive = true
 
                 let diceChartView = DiceOutcomeHistogramChartView(
                     counts: session.crapsDiceHistogramBins,
@@ -361,8 +377,8 @@ final class GameDetailViewController: UIViewController {
             ctaContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             // Button positioned within container with more top padding for taller blur
-            button.leadingAnchor.constraint(equalTo: ctaContainer.leadingAnchor, constant: 16),
-            button.trailingAnchor.constraint(equalTo: ctaContainer.trailingAnchor, constant: -16),
+            button.leadingAnchor.constraint(equalTo: stackView.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: stackView.trailingAnchor),
             button.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             button.topAnchor.constraint(equalTo: ctaContainer.topAnchor, constant: 40),
             button.heightAnchor.constraint(equalToConstant: 55)
@@ -404,6 +420,7 @@ final class GameDetailViewController: UIViewController {
 private final class GameDetailScrollView: UIScrollView, UIGestureRecognizerDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
+        contentInsetAdjustmentBehavior = .automatic
         panGestureRecognizer.delegate = self
     }
 
@@ -426,17 +443,19 @@ private final class StatColumnView: UIView {
 
         let titleLabel = UILabel()
         titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: 11, weight: .regular)
-        titleLabel.textColor = .lightGray
+        titleLabel.font = .preferredFont(forTextStyle: .caption1)
+        titleLabel.textColor = HardwayColors.label
         titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 2
+        titleLabel.adjustsFontForContentSizeCategory = true
 
         let valueLabel = UILabel()
         valueLabel.text = value
-        valueLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-        valueLabel.textColor = .white
+        valueLabel.font = .preferredFont(forTextStyle: .headline)
+        valueLabel.textColor = HardwayColors.primaryText
         valueLabel.textAlignment = .center
-        valueLabel.numberOfLines = 1
+        valueLabel.numberOfLines = 2
+        valueLabel.adjustsFontForContentSizeCategory = true
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
         stack.axis = .vertical

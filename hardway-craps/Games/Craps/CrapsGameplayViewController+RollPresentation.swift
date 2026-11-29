@@ -10,7 +10,20 @@ private typealias Timing = CrapsAnimationTiming
 extension CrapsGameplayViewController {
     struct PostRollCompletionPlan {
         let delay: TimeInterval
-        let shouldApplyRebet: Bool
+    }
+
+    func showDiceOutcome(die1: Int, die2: Int, total: Int, event: GameEvent) {
+        let call: String
+        switch total {
+        case 2: call = "Aces!"
+        case 3: call = "Ace-Deuce!"
+        case 7 where event == .sevenOut: call = "Seven Out!"
+        case 11: call = Bool.random() ? "Yo-leven!" : "Yo!"
+        case 12: call = Bool.random() ? "Boxcars!" : "Midnight!"
+        case _ where die1 == die2: call = "Hard \(total)!"
+        default: return
+        }
+        flipDiceContainer.showRollCallout(call)
     }
 
     func presentRollResults(
@@ -36,20 +49,8 @@ extension CrapsGameplayViewController {
     func makePostRollCompletionPlan(
         event: GameEvent,
         winningBets: [WinningBet],
-        dontPassDidLose: Bool,
-        passLineBetAmountBeforeOutcome: Int,
-        dontPassBetAmountBeforeOutcome: Int
+        dontPassDidLose: Bool
     ) -> PostRollCompletionPlan {
-        let didDontPassWin = dontPassControl.map { dp in winningBets.contains { $0.control === dp } } ?? false
-        let shouldApplyRebet = CrapsRollOutcomePolicy.shouldApplyRebet(
-            event: event,
-            passLineBetAmountBeforeOutcome: passLineBetAmountBeforeOutcome,
-            dontPassBetAmountBeforeOutcome: dontPassBetAmountBeforeOutcome,
-            dontPassDidLose: dontPassDidLose,
-            didDontPassWin: didDontPassWin,
-            currentDontPassBetAmount: dontPassControl?.betAmount ?? 0
-        )
-
         let scaledDelay = CrapsRollOutcomePolicy.rollingStateUpdateDelay(
             event: event,
             hasWinningBets: !winningBets.isEmpty,
@@ -65,7 +66,7 @@ extension CrapsGameplayViewController {
         // Chips animate at scaled speed, but “Tap to Roll” should return on the same wall-clock beat as before game speed existed.
         let delay = max(scaledDelay, unscaledDelay)
 
-        return PostRollCompletionPlan(delay: delay, shouldApplyRebet: shouldApplyRebet)
+        return PostRollCompletionPlan(delay: delay)
     }
 
     func performPostRollCompletion(using plan: PostRollCompletionPlan) {
@@ -74,11 +75,6 @@ extension CrapsGameplayViewController {
 
             // Update session after roll completes (so app can be backgrounded/quit safely)
             self?.sessionManager.updateSession()
-
-            // Apply rebet if needed (only when there's a pass line or don't pass outcome)
-            if plan.shouldApplyRebet {
-                self?.applyRebetIfNeeded()
-            }
 
             self?.updateRollingState()
             self?.showTips()

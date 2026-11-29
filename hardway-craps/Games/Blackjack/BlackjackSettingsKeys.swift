@@ -8,6 +8,8 @@
 import Foundation
 
 enum BlackjackSettingsKeys {
+    static let cardSize = "BlackjackCardSize"
+    static let startingHandCount = "BlackjackStartingHandCount"
     static let showTotals = "BlackjackShowTotals"
     static let showDeckCount = "BlackjackShowDeckCount"
     static let showCardCount = "BlackjackShowCardCount"
@@ -30,4 +32,19 @@ enum FixedHandType: String {
     case aceUp = "Ace Up"
     case dealerBlackjack = "Dealer BlackJack"
     case random = "Random"
+}
+
+
+enum BlackjackCardSize: String, CaseIterable {
+    case small = "Small"
+    case medium = "Medium"
+    case large = "Large"
+
+    var multiplier: Double {
+        switch self {
+        case .small: return 1
+        case .medium: return 1.3
+        case .large: return 1.6
+        }
+    }
 }

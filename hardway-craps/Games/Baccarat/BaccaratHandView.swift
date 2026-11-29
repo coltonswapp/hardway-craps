@@ -66,7 +66,7 @@ final class BaccaratHandView: UIView {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.font = .systemFont(ofSize: 18, weight: .semibold)
-    label.textColor = .white
+    label.textColor = HardwayColors.primaryText
     label.textAlignment = .center
     label.text = "0"
     label.isHidden = true

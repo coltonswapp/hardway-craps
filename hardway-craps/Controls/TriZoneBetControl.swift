@@ -78,6 +78,10 @@ class TriZoneBetControl: UIControl, BetDropTarget {
   private var zoneDragSources: [ZoneDragSource] = []
   /// Clipping container for background + rounded corners; chips live outside this
   private let backgroundContainer = UIView()
+
+  func applyCrapsOutline() {
+    CrapsControlOutline.apply(to: backgroundContainer)
+  }
   private let mainStack = UIStackView()
 
   /// Store the original border properties to restore after drag interaction
@@ -223,11 +227,14 @@ class TriZoneBetControl: UIControl, BetDropTarget {
     return zoneViews.reduce(0) { $0 + $1.betChip.amount }
   }
 
-  func addBetToZone(_ amount: Int, zone: Zone, animated: Bool = false) {
+  /// Same as tapping to add chips, except `notifyPlacedCallback` skips `onBetPlaced` (used when moving chips already wagered).
+  func addBetToZone(_ amount: Int, zone: Zone, animated: Bool = false, notifyPlacedCallback: Bool = true) {
     let zoneView = zoneViews[zone.rawValue]
     zoneView.betChip.addToBet(amount)
     zoneView.updateTitleAlignment()
-    onBetPlaced?(amount, zone)
+    if notifyPlacedCallback {
+      onBetPlaced?(amount, zone)
+    }
 
     if animated {
       let chip = zoneView.betChip
@@ -479,6 +486,13 @@ class TriZoneBetControl: UIControl, BetDropTarget {
     addBetToZone(amount, zone: zone)
   }
 
+  /// Reposition stakes already deducted from balance (drag from another betting control).
+  func addTransferredBet(_ amount: Int) {
+    let zone = pendingDropZone ?? highlightedZone ?? .middle
+    pendingDropZone = nil
+    addBetToZone(amount, zone: zone, animated: true, notifyPlacedCallback: false)
+  }
+
   func addBetWithAnimation(_ amount: Int) {
     let zone = pendingDropZone ?? highlightedZone ?? .middle
     pendingDropZone = nil
@@ -500,7 +514,8 @@ class TriZoneBetControl: UIControl, BetDropTarget {
       options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
     ) {
       self.backgroundContainer.layer.borderColor =
-        UIColor.systemBlue.withAlphaComponent(0.4).cgColor
+        HardwayColors.adaptive(.dropBorder, dark: UIColor.systemBlue.withAlphaComponent(0.4))
+          .resolvedColor(with: self.traitCollection).cgColor
       self.backgroundContainer.layer.borderWidth = 2
     }
 
@@ -551,12 +566,11 @@ class ZoneView: UIView {
   private var titleLeadingConstraint: NSLayoutConstraint?
   // Horizontal-specific: title shifts down when bet is placed
   private var titleCenterYConstraint: NSLayoutConstraint?
-  private var titleBottomConstraint: NSLayoutConstraint?
 
   private let highlightOverlay: UIView = {
     let view = UIView()
     view.translatesAutoresizingMaskIntoConstraints = false
-    view.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
+    view.backgroundColor = HardwayColors.adaptive(.dropFill, dark: UIColor.systemBlue.withAlphaComponent(0.15))
     view.alpha = 0
     view.isUserInteractionEnabled = false
     return view
@@ -566,20 +580,13 @@ class ZoneView: UIView {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .center
-    let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-    label.font = .systemFont(ofSize: isIPad ? 22.5 : 16, weight: .regular)
+    label.font = .systemFont(ofSize: 16, weight: .regular)
     label.textColor = HardwayColors.label
     return label
   }()
 
   /// Separator between zones (bottom border for vertical, trailing border for horizontal)
-  private let separatorBorder: UIView = {
-    let view = UIView()
-    view.translatesAutoresizingMaskIntoConstraints = false
-    view.backgroundColor = HardwayColors.label.withAlphaComponent(0.15)
-    view.isUserInteractionEnabled = false
-    return view
-  }()
+  private var separatorBorder: UIView!
 
   init(
     config: TriZoneBetControl.ZoneConfig, zone: TriZoneBetControl.Zone,
@@ -598,6 +605,7 @@ class ZoneView: UIView {
 
     addSubview(highlightOverlay)
     addSubview(titleLabel)
+    separatorBorder = GameTableDivider(darkColor: HardwayColors.label.withAlphaComponent(0.15), axis: layoutAxis == .horizontal ? .vertical : .horizontal)
     addSubview(separatorBorder)
 
     NSLayoutConstraint.activate([
@@ -613,8 +621,6 @@ class ZoneView: UIView {
       titleCenterXConstraint?.isActive = true
 
       titleCenterYConstraint = titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-      titleBottomConstraint = titleLabel.bottomAnchor.constraint(
-        equalTo: bottomAnchor, constant: -6)
       titleCenterYConstraint?.isActive = true
 
       NSLayoutConstraint.activate([
@@ -622,7 +628,6 @@ class ZoneView: UIView {
         separatorBorder.topAnchor.constraint(equalTo: topAnchor),
         separatorBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
         separatorBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
-        separatorBorder.widthAnchor.constraint(equalToConstant: 1.0),
       ])
     } else {
       // Vertical layout (original)
@@ -638,7 +643,6 @@ class ZoneView: UIView {
         separatorBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
         separatorBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
         separatorBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
-        separatorBorder.heightAnchor.constraint(equalToConstant: 1.0),
       ])
     }
 
@@ -648,6 +652,10 @@ class ZoneView: UIView {
     }
 
     isUserInteractionEnabled = true
+
+    registerForLayoutMetricsChanges { [weak self] metrics in
+      self?.titleLabel.font = .systemFont(ofSize: metrics.triZoneTitleFontSize, weight: .regular)
+    }
   }
 
   required init?(coder: NSCoder) {
@@ -663,8 +671,7 @@ class ZoneView: UIView {
     ) {
       if self.layoutAxis == .horizontal {
         // Shift title down to make room for chip on top
-        self.titleCenterYConstraint?.isActive = !hasBet
-        self.titleBottomConstraint?.isActive = hasBet
+        self.titleCenterYConstraint?.constant = hasBet ? 6 : 0
       } else {
         // Shift title left to make room for chip on right
         self.titleCenterXConstraint?.isActive = !hasBet

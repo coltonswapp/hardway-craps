@@ -10,6 +10,8 @@ import UIKit
 final class BlackjackSettingsViewController: BaseSettingsViewController {
 
     // Settings state
+    private var cardSize: BlackjackCardSize = .small
+    private var startingHandCount = 1
     private var showTotals: Bool = true
     private var showDeckCount: Bool = false
     private var showCardCount: Bool = false
@@ -27,6 +29,8 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
     }
     
     enum GameSetting: CaseIterable {
+        case cardSize
+        case multipleHands
         case deckCount
         case rebet
         case deckPenetration
@@ -110,6 +114,8 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
     }
     
     private func loadSettings() {
+        cardSize = BlackjackSettingsManager().currentSettings.cardSize ?? (traitCollection.userInterfaceIdiom == .pad ? .medium : .small)
+        startingHandCount = BlackjackSettingsManager().currentSettings.startingHandCount
         // Load showTotals (default: true)
         if UserDefaults.standard.object(forKey: BlackjackSettingsKeys.showTotals) != nil {
             showTotals = UserDefaults.standard.bool(forKey: BlackjackSettingsKeys.showTotals)
@@ -178,6 +184,8 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
     }
     
     private func saveSettings() {
+        UserDefaults.standard.set(cardSize.rawValue, forKey: BlackjackSettingsKeys.cardSize)
+        UserDefaults.standard.set(startingHandCount, forKey: BlackjackSettingsKeys.startingHandCount)
         UserDefaults.standard.set(showTotals, forKey: BlackjackSettingsKeys.showTotals)
         UserDefaults.standard.set(showDeckCount, forKey: BlackjackSettingsKeys.showDeckCount)
         UserDefaults.standard.set(showCardCount, forKey: BlackjackSettingsKeys.showCardCount)
@@ -250,7 +258,7 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
         
         // Configure cell appearance
-        cell.textLabel?.textColor = .white
+        cell.textLabel?.textColor = HardwayColors.primaryText
         cell.selectionStyle = .none
         cell.accessoryType = .none // Clear any accessory from cell reuse
         
@@ -293,6 +301,23 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
         case 2: // Game Settings
             let gameSetting = GameSetting.allCases[indexPath.row]
             switch gameSetting {
+            case .cardSize:
+                let label = createStandardLabel(text: "Card Size")
+                let menu = UIMenu(children: BlackjackCardSize.allCases.map { size in
+                    UIAction(title: size.rawValue, state: size == cardSize ? .on : .off) { [weak self] _ in
+                        self?.cardSize = size
+                        self?.saveSettings()
+                        self?.tableView.reloadRows(at: [indexPath], with: .none)
+                    }
+                })
+                let button = createMenuButton(title: cardSize.rawValue, menu: menu)
+                layoutLabelAndButton(label: label, button: button, in: cell)
+
+            case .multipleHands:
+                configureSwitchCell(cell, title: "Multiple Hands", isOn: startingHandCount == 2) { [weak self] isOn in
+                    self?.startingHandCount = isOn ? 2 : 1
+                    self?.saveSettings()
+                }
             case .deckCount:
                 configureDeckCountCell(cell, currentValue: deckCount) { [weak self] count in
                     self?.deckCount = count
@@ -452,7 +477,7 @@ final class BlackjackSettingsViewController: BaseSettingsViewController {
         let titleLabel = createStandardLabel(text: sideBetType.displayName)
 
         let checkmarkView = UIImageView(image: UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"))
-        checkmarkView.tintColor = isSelected ? HardwayColors.yellow : .white.withAlphaComponent(0.3)
+        checkmarkView.tintColor = isSelected ? HardwayColors.accent : HardwayColors.primaryText.withAlphaComponent(0.3)
         checkmarkView.contentMode = .scaleAspectFit
         checkmarkView.translatesAutoresizingMaskIntoConstraints = false
 

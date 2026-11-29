@@ -100,14 +100,14 @@ class BetDragManager {
         let chipPosition = CGPoint(x: point.x, y: point.y - 40)
 
         let chip = SmallBetChip()
+        let sourceChip = (source as? PlainControl)?.betView as? SmallBetChip
+        chip.appearance = sourceChip?.appearance ?? .adaptive
         chip.amount = value
 
         // Enable manual positioning for dragged chip (disable Auto Layout)
         chip.translatesAutoresizingMaskIntoConstraints = true
 
-        // Match SmallBetChip's scaling behavior - 25% larger on iPad
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let chipSize: CGFloat = isIPad ? 30 * 1.25 : 30
+        let chipSize = view.layoutMetrics.smallChipSize
 
         // Set frame first to avoid flashing to origin
         chip.frame = CGRect(
@@ -317,8 +317,17 @@ class BetDragManager {
                             }
                         }
                     } else {
-                        // New bet placement - use addBetWithAnimation (deducts balance)
-                        target.addBetWithAnimation(valueToAdd)
+                        // Chips from ChipSelector use `addBetWithAnimation` (bankroll deducted at source).
+                        // Dragging odds between controls clears the stake at source without refund; the destination must not debit again.
+                        if oddsSource != nil {
+                            if let triZone = target as? TriZoneBetControl {
+                                triZone.addTransferredBet(valueToAdd)
+                            } else {
+                                target.addBet(valueToAdd)
+                            }
+                        } else {
+                            target.addBetWithAnimation(valueToAdd)
+                        }
                         
                         // If dropping on a locked bet and addBetWithAnimation returned early (due to isDraggingOdds),
                         // ensure odds are visible if they exist

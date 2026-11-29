@@ -28,7 +28,7 @@ class MultiBetControl: PlainControl {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textAlignment = .left
     label.font = .systemFont(ofSize: 12, weight: .regular)
-    label.textColor = HardwayColors.label.withAlphaComponent(0.5)
+    label.textColor = HardwayColors.adaptive(.secondaryText, dark: HardwayColors.label.withAlphaComponent(0.5))
     return label
   }()
 
@@ -69,6 +69,7 @@ class MultiBetControl: PlainControl {
 
   private var numberViews: [NumberView] = []
   private var mainStackCenterYConstraint: NSLayoutConstraint?
+  private var stackedHeightConstraint: NSLayoutConstraint?
 
   let numbers: [Int]
   let odds: String
@@ -136,14 +137,19 @@ class MultiBetControl: PlainControl {
       mainStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
 
       numbersStackView.heightAnchor.constraint(equalToConstant: 18),
-
-      // Device-specific control height: iPhone 58pt, iPad 78pt (taller to fit stacked title + numbers)
-      heightAnchor.constraint(
-        equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 78 : 58),
     ])
+
+    let stackedHeight = heightAnchor.constraint(equalToConstant: layoutMetrics.stackedControlHeight)
+    stackedHeightConstraint = stackedHeight
+    stackedHeight.isActive = true
 
     titleLabel.setContentHuggingPriority(.required, for: .horizontal)
     oddsLabel.setContentHuggingPriority(.required, for: .horizontal)
+  }
+
+  override func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+    super.applyLayoutMetrics(metrics)
+    stackedHeightConstraint?.constant = metrics.stackedControlHeight
   }
 
   override func configureBetViewConstraints() {
@@ -223,6 +229,7 @@ class NumberView: UIView {
 
   let number: Int
   private let circleSize: CGFloat
+  private var isCurrentlyHit = false
 
   init(number: Int, size: CGFloat = 20) {
     self.number = number
@@ -262,14 +269,47 @@ class NumberView: UIView {
   }
 
   func setHit(_ isHit: Bool) {
+    let wasHit = isCurrentlyHit
+    isCurrentlyHit = isHit
+
     if isHit {
       numberLabel.backgroundColor = .systemBlue
       numberLabel.layer.borderColor = UIColor.systemBlue.cgColor
       numberLabel.textColor = .white
+      if !wasHit {
+        playHitBumpAnimation()
+      }
     } else {
+      layer.removeAllAnimations()
+      transform = .identity
       numberLabel.backgroundColor = .clear
       numberLabel.layer.borderColor = HardwayColors.label.withAlphaComponent(0.5).cgColor
       numberLabel.textColor = HardwayColors.label
     }
+  }
+
+  /// Brief scale pop when a number is newly hit (Make Em Small / Tall circles).
+  private func playHitBumpAnimation() {
+    transform = .identity
+    UIView.animate(
+      withDuration: 0.14,
+      delay: 0,
+      options: [.curveEaseOut, .allowUserInteraction],
+      animations: {
+        self.transform = CGAffineTransform(scaleX: 1.22, y: 1.22)
+      },
+      completion: { _ in
+        UIView.animate(
+          withDuration: 0.38,
+          delay: 0,
+          usingSpringWithDamping: 0.52,
+          initialSpringVelocity: 0.55,
+          options: [.allowUserInteraction, .beginFromCurrentState],
+          animations: {
+            self.transform = .identity
+          }
+        )
+      }
+    )
   }
 }

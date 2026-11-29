@@ -86,7 +86,7 @@ final class BaccaratRoadmapView: UIView {
     }
 
     private func setup() {
-        backgroundColor = UIColor.white.withAlphaComponent(0.06)
+        backgroundColor = HardwayColors.primaryText.withAlphaComponent(0.06)
         layer.cornerRadius = 6
         layer.masksToBounds = true
 
@@ -106,8 +106,13 @@ final class BaccaratRoadmapView: UIView {
         ])
 
         // Draw faint grid lines
-        layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        layer.borderColor = HardwayColors.primaryText.withAlphaComponent(0.12).cgColor
         layer.borderWidth = 0.5
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, GameThemeRevision.self]) { (view: BaccaratRoadmapView, _: UITraitCollection) in
+            view.layer.borderColor = HardwayColors.primaryText.withAlphaComponent(0.12)
+                .resolvedColor(with: view.traitCollection).cgColor
+            view.gridLayer.setNeedsDisplay()
+        }
     }
 
     private var lastDrawnWidth: CGFloat = 0
@@ -249,7 +254,7 @@ final class BaccaratRoadmapView: UIView {
     }
 
     private func drawGridLines(cols: Int, stride: CGFloat, gridHeight: CGFloat, gridWidth: CGFloat) {
-        let gridLineColor = UIColor.white.withAlphaComponent(0.06).cgColor
+        let gridLineColor = HardwayColors.primaryText.withAlphaComponent(0.06).cgColor
 
         // Horizontal lines
         for row in 0...rows {
@@ -327,7 +332,7 @@ final class BaccaratRoadmapView: UIView {
             textLayer.fontSize = cellSize < 18 ? 7 : 9
             textLayer.foregroundColor = UIColor.systemGreen.cgColor
             textLayer.alignmentMode = .center
-            textLayer.contentsScale = UIScreen.main.scale
+            textLayer.contentsScale = effectiveDisplayScale
             textLayer.frame = CGRect(x: cellRect.maxX - 8, y: cellRect.minY - 1, width: 10, height: 10)
             layer.addSublayer(textLayer)
         }

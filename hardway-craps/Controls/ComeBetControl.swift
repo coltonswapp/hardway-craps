@@ -13,6 +13,40 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
     
     // MARK: - Properties
     
+    private var themePressed = false
+    private var themeDropTarget = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        refreshThemeAppearance()
+    }
+
+    override var isEnabled: Bool {
+        didSet { refreshThemeAppearance() }
+    }
+
+    func refreshThemeAppearance() {
+        guard betView != nil else { return }
+        if traitCollection.userInterfaceStyle == .light {
+            let tokens: (HardwayLightTheme.Token, HardwayLightTheme.Token, HardwayLightTheme.Token)
+            switch true {
+            case !isEnabled: tokens = (.disabledFill, .disabledBorder, .disabledText)
+            case themeDropTarget: tokens = (.dropFill, .dropBorder, .dropText)
+            case themePressed: tokens = (.pressedFill, .pressedBorder, .pressedText)
+            case betAmount > 0 || oddsAmount > 0: tokens = (.wagerFill, .wagerBorder, .wagerText)
+            default: tokens = (.tileFill, .tileBorder, .tileText)
+            }
+            backgroundColor = HardwayLightTheme.current.color(tokens.0)
+            layer.borderColor = HardwayLightTheme.current.color(tokens.1).cgColor
+            titleLabel.textColor = HardwayLightTheme.current.color(tokens.2)
+            layer.borderWidth = themeDropTarget ? 2 : 1
+        } else {
+            backgroundColor = background
+            titleLabel.textColor = labelColor
+            layer.borderColor = HardwayColors.controlBorder.resolvedColor(with: traitCollection).cgColor
+        }
+    }
+
     let background: UIColor = HardwayColors.surfaceGray
     let labelColor: UIColor = HardwayColors.label
     
@@ -24,11 +58,11 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        // iPhone: 18pt, iPad: 22.5pt (consistent with PlainControl)
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        label.font = .systemFont(ofSize: isIPad ? 22.5 : 18, weight: .regular)
+        label.font = .systemFont(ofSize: 18, weight: .regular)
         return label
     }()
+
+    private var heightConstraint: NSLayoutConstraint?
     
     private(set) var betView: BetChipView!
     private(set) var oddsView: SmallBetChip!
@@ -41,13 +75,17 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
     
     var betAmount: Int {
         get { betView.amount }
-        set { betView.amount = newValue }
+        set {
+            betView.amount = newValue
+            refreshThemeAppearance()
+        }
     }
     
     var oddsAmount: Int {
         get { oddsView.amount }
         set {
             oddsView.amount = newValue
+            refreshThemeAppearance()
             // If odds are cleared, snap oddsView back to trailing edge and slide betView back
             if newValue == 0 {
                 // Deactivate leading constraint (next to betView)
@@ -130,11 +168,9 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
         // Ensure betView stays on top initially
         bringSubviewToFront(betView)
 
-        // Device-specific height: iPhone: 42pt, iPad: 65pt (consistent with PlainControl)
-        let isIPad = UIDevice.current.userInterfaceIdiom == .pad
-        let height: CGFloat = isIPad ? 65 : 50
-        let heightConstraint = heightAnchor.constraint(equalToConstant: height)
+        let heightConstraint = heightAnchor.constraint(equalToConstant: layoutMetrics.plainControlHeight)
         heightConstraint.priority = .defaultHigh
+        self.heightConstraint = heightConstraint
         
         NSLayoutConstraint.activate([
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -147,6 +183,15 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
         setupGestures()
         
         BetDragManager.shared.registerDropTarget(self)
+
+        registerForLayoutMetricsChanges { [weak self] metrics in
+            self?.applyLayoutMetrics(metrics)
+        }
+    }
+
+    private func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        titleLabel.font = .systemFont(ofSize: metrics.titleFontSize, weight: .regular)
+        heightConstraint?.constant = metrics.plainControlHeight
     }
     
     private func setupBetViewConstraints() {
@@ -413,12 +458,16 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
     }
     
     @objc private func touchDown() {
+        themePressed = true
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.transform = CGAffineTransform(scaleX: 0.98, y: 0.98)
         }
     }
     
     @objc private func touchUp() {
+        themePressed = false
+        refreshThemeAppearance()
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction]) {
             self.transform = .identity
         }
@@ -656,6 +705,12 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
     }
     
     func highlightAsDropTarget() {
+        themeDropTarget = true
+        if traitCollection.userInterfaceStyle == .light {
+            refreshThemeAppearance()
+            HapticsHelper.superLightHaptic()
+            return
+        }
         originalBorderWidth = layer.borderWidth
         originalBorderColor = layer.borderColor
         
@@ -668,6 +723,11 @@ class ComeBetControl: UIControl, BetDropTarget, BetDragSource {
     }
     
     func unhighlightAsDropTarget() {
+        themeDropTarget = false
+        if traitCollection.userInterfaceStyle == .light {
+            refreshThemeAppearance()
+            return
+        }
         UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
             self.layer.borderWidth = self.originalBorderWidth

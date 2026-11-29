@@ -50,14 +50,14 @@ final class MPPlayerBalanceView: UIView {
     private func setupView() {
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.font = .systemFont(ofSize: Self.nameFontSize, weight: .semibold)
-        nameLabel.textColor = .white
+        nameLabel.textColor = HardwayColors.primaryText
         nameLabel.textAlignment = .center
         nameLabel.text = nameText
         addSubview(nameLabel)
 
         balanceLabel.translatesAutoresizingMaskIntoConstraints = false
         balanceLabel.font = .systemFont(ofSize: Self.balanceFontSize, weight: .regular)
-        balanceLabel.textColor = .white
+        balanceLabel.textColor = HardwayColors.primaryText
         balanceLabel.textAlignment = .center
         balanceLabel.text = balanceText
         addSubview(balanceLabel)

@@ -68,7 +68,7 @@ class NNBaseControl: UIControl {
     private var visualEffectView: UIVisualEffectView?
     
     // MARK: - Initialization
-    init(title: String, image: UIImage? = nil, backgroundColor: UIColor = HardwayColors.whiteSurface, foregroundColor: UIColor = HardwayColors.betGray) {
+    init(title: String, image: UIImage? = nil, backgroundColor: UIColor = HardwayColors.primaryButtonSurface, foregroundColor: UIColor = HardwayColors.primaryButtonForeground) {
         super.init(frame: .zero)
         self.foregroundColor = foregroundColor
         setupControl(title: title, image: image, backgroundColor: backgroundColor)
@@ -279,7 +279,7 @@ class NNBaseControl: UIControl {
 // Now NNPrimaryLabeledButton can be much simpler
 class NNPrimaryLabeledButton: NNBaseControl {
     
-    private var primaryBackgroundColor: UIColor = HardwayColors.whiteSurface
+    private var primaryBackgroundColor: UIColor = HardwayColors.primaryButtonSurface
     private var contentInsets: UIEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
     private lazy var feedbackLabel: UILabel = {
         let label = UILabel()
@@ -294,7 +294,7 @@ class NNPrimaryLabeledButton: NNBaseControl {
     private var isAnimatingFeedback: Bool = false
     
     // MARK: - Initialization
-    override init(title: String, image: UIImage? = nil, backgroundColor: UIColor = HardwayColors.whiteSurface, foregroundColor: UIColor = HardwayColors.betGray) {
+    override init(title: String, image: UIImage? = nil, backgroundColor: UIColor = HardwayColors.primaryButtonSurface, foregroundColor: UIColor = HardwayColors.primaryButtonForeground) {
         self.primaryBackgroundColor = backgroundColor
         super.init(title: title, image: image, backgroundColor: backgroundColor, foregroundColor: foregroundColor)
         setupFeedbackLabel()
@@ -445,12 +445,12 @@ class NNLoadingButton: NNBaseControl {
         }
     }
     
-    private var primaryBackgroundColor: UIColor = HardwayColors.whiteSurface
+    private var primaryBackgroundColor: UIColor = HardwayColors.primaryButtonSurface
     
     // MARK: - Initialization
     init(title: String, 
-         titleColor: UIColor = .white, 
-         fillStyle: FillStyle = .fill(HardwayColors.whiteSurface),
+         titleColor: UIColor = HardwayColors.primaryButtonForeground,
+         fillStyle: FillStyle = .fill(HardwayColors.primaryButtonSurface),
          transitionStyle: LoadingTransitionStyle = .verticalSlide) {
         self.transitionStyle = transitionStyle
         self.primaryBackgroundColor = fillStyle.backgroundColor
@@ -473,7 +473,7 @@ class NNLoadingButton: NNBaseControl {
         addSubview(spinner)
         
         // Configure spinner color to match button style
-        spinner.configure(with: .white) // Or any other color that matches your design
+        spinner.configure(with: foregroundColor)
         
         switch transitionStyle {
         case .verticalSlide:
@@ -687,8 +687,8 @@ class NNSmallPrimaryButton: UIButton {
     init(title: String, 
          image: UIImage? = nil, 
          imagePlacement: ImagePlacement = .left,
-         backgroundColor: UIColor = HardwayColors.surfaceWhite,
-         foregroundColor: UIColor = HardwayColors.betGray) {
+         backgroundColor: UIColor = HardwayColors.primaryButtonSurface,
+         foregroundColor: UIColor = HardwayColors.primaryButtonForeground) {
         self.title = title
         self.foregroundColor = foregroundColor
         self.image = image
@@ -700,8 +700,8 @@ class NNSmallPrimaryButton: UIButton {
     }
     
     init(image: UIImage,
-         backgroundColor: UIColor = HardwayColors.surfaceWhite,
-         foregroundColor: UIColor = HardwayColors.betGray) {
+         backgroundColor: UIColor = HardwayColors.primaryButtonSurface,
+         foregroundColor: UIColor = HardwayColors.primaryButtonForeground) {
         self.title = ""
         self.image = image
         self.foregroundColor = foregroundColor
