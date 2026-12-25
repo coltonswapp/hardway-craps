@@ -95,6 +95,11 @@ final class GameDetailViewController: UIViewController {
         // MARK: - Rolls / Hands Section
         stackView.addArrangedSubview(buildRollsSection())
 
+        // MARK: - Hand History (UTH)
+        if let hands = session.uthMetrics?.handHistory, !hands.isEmpty {
+            stackView.addArrangedSubview(buildUTHHandHistorySection(hands))
+        }
+
         // MARK: - ATM Section
         if session.totalATMAmount > 0 {
             stackView.addArrangedSubview(buildATMSection())
@@ -185,6 +190,21 @@ final class GameDetailViewController: UIViewController {
                         ("Doubles", "\(doubles)"),
                     ]),
                 ]
+            } else if session.isUTHSession {
+                let metrics = session.uthMetrics
+                return [
+                    makeStatRow([
+                        ("Win Rate", formatPercent(session.winRate)),
+                        ("Wins", "\(metrics?.wins ?? 0)"),
+                        ("Losses", "\(metrics?.losses ?? 0)"),
+                        ("Folds", "\(metrics?.folds ?? 0)"),
+                    ]),
+                    makeStatRow([
+                        ("4x Raises", "\(metrics?.raises4x ?? 0)"),
+                        ("Blind Hits", "\(metrics?.blindBonusHits ?? 0)"),
+                        ("Trips Won", formatCurrency(Double(metrics?.tripsWinnings ?? 0))),
+                    ]),
+                ]
             } else if session.isBaccaratSession {
                 let metrics = session.baccaratMetrics
                 return [
@@ -228,7 +248,7 @@ final class GameDetailViewController: UIViewController {
                 balanceHistory: session.balanceHistoryValue,
                 betSizeHistory: session.betSizeHistoryValue,
                 atmVisitIndices: session.atmVisitIndices ?? [],
-                isBlackjack: session.isBlackjackSession || session.isBaccaratSession,
+                isBlackjack: session.isHandBasedSession,
                 lockParentVerticalScrollWhileDragging: { [weak self] lockScroll in
                     self?.scrollView.isScrollEnabled = !lockScroll
                 }
@@ -253,8 +273,8 @@ final class GameDetailViewController: UIViewController {
     }
 
     private func buildRollsSection() -> UIView {
-        let isCraps = !session.isBlackjackSession && !session.isBaccaratSession
-        let sectionTitle = (session.isBlackjackSession || session.isBaccaratSession) ? "Hands" : "Rolls"
+        let isCraps = !session.isHandBasedSession
+        let sectionTitle = session.isHandBasedSession ? "Hands" : "Rolls"
 
         return makeSectionCard(title: sectionTitle) {
             var views: [UIView] = []
@@ -305,6 +325,39 @@ final class GameDetailViewController: UIViewController {
                 views.append(histogramContainer)
             }
 
+            return views
+        }
+    }
+
+    private static let handHistoryPreviewCount = 5
+
+    private func buildUTHHandHistorySection(_ hands: [UTHHandRecord]) -> UIView {
+        makeSectionCard(title: "Hand History") {
+            var views: [UIView] = []
+            let recent = hands.enumerated().suffix(Self.handHistoryPreviewCount).reversed()
+            for (offset, (index, hand)) in recent.enumerated() {
+                if offset > 0 {
+                    let divider = UIView()
+                    divider.backgroundColor = HardwayColors.controlBorder
+                    divider.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+                    views.append(divider)
+                }
+                let row = UTHHandHistoryRowView()
+                row.configure(hand, number: index + 1)
+                views.append(row)
+            }
+            if hands.count > Self.handHistoryPreviewCount {
+                var config = UIButton.Configuration.plain()
+                config.title = "See All \(hands.count) Hands"
+                config.baseForegroundColor = HardwayColors.primaryText
+                config.contentInsets = .zero
+                let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                    self?.navigationController?.pushViewController(
+                        UTHHandHistoryViewController(hands: hands), animated: true)
+                })
+                button.contentHorizontalAlignment = .leading
+                views.append(button)
+            }
             return views
         }
     }

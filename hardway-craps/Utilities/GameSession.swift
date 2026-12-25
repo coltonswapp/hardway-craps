@@ -13,6 +13,7 @@ enum GameType: String, Codable {
     case blackjack = "Blackjack"
     case multiplayerBlackjack = "Multiplayer Blackjack"
     case baccarat = "Baccarat"
+    case ultimateTexasHoldem = "Ultimate Texas Hold'em"
 }
 
 struct GameSession: Codable {
@@ -41,6 +42,9 @@ struct GameSession: Codable {
 
     /// Craps only: dice total histogram for totals 2...12; index i = count for (i + 2). Length 11 when present. `nil` for non-craps or legacy saves.
     let crapsDiceOutcomeHistogram: [Int]?
+
+    // Ultimate Texas Hold'em-specific fields
+    var uthMetrics: UTHGameplayMetrics? = nil
 
     var netResult: Int {
         return endingBalance - startingBalance
@@ -107,6 +111,15 @@ struct GameSession: Codable {
         return gameType == .baccarat
     }
 
+    var isUTHSession: Bool {
+        return gameType == .ultimateTexasHoldem
+    }
+
+    /// Card games that count hands rather than rolls.
+    var isHandBasedSession: Bool {
+        return isBlackjackSession || isBaccaratSession || isUTHSession
+    }
+
     var isCraplessCrapsSession: Bool {
         return gameType == .craplessCraps
     }
@@ -144,6 +157,8 @@ struct GameSession: Codable {
             return blackjackMetrics?.atmVisitsCount ?? 0
         } else if isBaccaratSession {
             return baccaratMetrics?.atmVisitsCount ?? 0
+        } else if isUTHSession {
+            return uthMetrics?.atmVisitsCount ?? 0
         } else {
             return gameplayMetrics?.atmVisitsCount ?? 0
         }
@@ -154,6 +169,8 @@ struct GameSession: Codable {
             return blackjackMetrics?.totalATMAmount ?? 0
         } else if isBaccaratSession {
             return baccaratMetrics?.totalATMAmount ?? 0
+        } else if isUTHSession {
+            return uthMetrics?.totalATMAmount ?? 0
         } else {
             return gameplayMetrics?.totalATMAmount ?? 0
         }
@@ -206,6 +223,9 @@ struct GameSession: Codable {
     }
     
     var winningHandsCount: Int {
+        if isUTHSession {
+            return uthMetrics?.wins ?? 0
+        }
         if isBaccaratSession {
             guard let metrics = baccaratMetrics else { return 0 }
             return metrics.bankerWins + metrics.playerWins
@@ -215,6 +235,10 @@ struct GameSession: Codable {
     }
 
     var losingHandsCount: Int {
+        if isUTHSession {
+            guard let metrics = uthMetrics else { return 0 }
+            return metrics.losses + metrics.folds
+        }
         if isBaccaratSession {
             // In baccarat, a "loss" for tracking is hands where the player lost money
             // This is approximated by total hands - wins - ties
@@ -237,6 +261,9 @@ struct GameSession: Codable {
             guard totalHands > 0 else { return 0 }
             // Win rate based on hands where player won money
             return Double(metrics.bankerWins + metrics.playerWins) / Double(totalHands)
+        } else if isUTHSession {
+            guard let metrics = uthMetrics, metrics.totalHandsPlayed > 0 else { return 0 }
+            return Double(metrics.wins) / Double(metrics.totalHandsPlayed)
         } else {
             guard rollCountValue > 0 else { return 0 }
             return Double(winningRollsCount) / Double(rollCountValue)
@@ -282,6 +309,19 @@ struct GameSession: Codable {
     }
 
     var betMixBreakdown: [(label: String, amount: Int, percent: Double)] {
+        if isUTHSession {
+            guard let metrics = uthMetrics, metrics.totalBetAmount > 0 else { return [] }
+            let total = Double(metrics.totalBetAmount)
+            let items: [(String, Int)] = [
+                ("Ante", metrics.totalAnteAmount),
+                ("Blind", metrics.totalBlindAmount),
+                ("Play", metrics.totalPlayAmount),
+                ("Trips", metrics.totalTripsAmount)
+            ]
+            return items.map { label, amount in
+                (label: label, amount: amount, percent: Double(amount) / total)
+            }
+        }
         if isBaccaratSession {
             guard let metrics = baccaratMetrics, metrics.totalBetAmount > 0 else { return [] }
             let total = Double(metrics.totalBetAmount)

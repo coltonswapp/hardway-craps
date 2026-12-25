@@ -13,6 +13,7 @@ enum GameAnalyticsEvent: String {
     case blackjackGameStarted = "blackjack_game_started"
     case mpBlackjackGameStarted = "mp_blackjack_game_started"
     case baccaratGameStarted = "baccarat_game_started"
+    case uthGameStarted = "uth_game_started"
     
     /// Log this analytics event
     func log() {

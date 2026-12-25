@@ -16,6 +16,7 @@ class MainViewController: UIViewController {
     case craplessCraps
     case blackjack
     case baccarat
+    case uth
   }
 
   private struct GamePage {
@@ -28,6 +29,7 @@ class MainViewController: UIViewController {
     GamePage(title: "Crapless", type: .craplessCraps),
     GamePage(title: "Blackjack", type: .blackjack),
     GamePage(title: "Baccarat", type: .baccarat),
+    GamePage(title: "UTH", type: .uth),
   ]
 
   // MARK: - UI Components
@@ -255,6 +257,12 @@ class MainViewController: UIViewController {
         title: "Baccarat",
         subtitle: "Wager on Player, Banker, or a tie—the side nearest nine wins."
       )
+    case .uth:
+      return GameSessionEmptyStateContent(
+        iconSystemName: "suit.club.fill",
+        title: "Ultimate Texas Hold'em",
+        subtitle: "Raise big on a strong start—beat the dealer with the best five cards."
+      )
     }
   }
 
@@ -332,6 +340,13 @@ class MainViewController: UIViewController {
       newGameButton.accessibilityIdentifier = "newGame.\(page.title.lowercased())"
       newGameButton.addTarget(
         self, action: #selector(craplessCrapsNewGameTapped), for: .touchUpInside)
+      stack.addArrangedSubview(newGameButton)
+      newGameButton.heightAnchor.constraint(equalToConstant: 55).isActive = true
+
+    case .uth:
+      let newGameButton = NNPrimaryLabeledButton(title: "New Game")
+      newGameButton.accessibilityIdentifier = "newGame.uth"
+      newGameButton.addTarget(self, action: #selector(uthNewGameTapped), for: .touchUpInside)
       stack.addArrangedSubview(newGameButton)
       newGameButton.heightAnchor.constraint(equalToConstant: 55).isActive = true
     }
@@ -422,6 +437,10 @@ class MainViewController: UIViewController {
     navigationController?.pushViewController(gameplayVC, animated: true)
   }
 
+  @objc private func uthNewGameTapped() {
+    navigationController?.pushViewController(UTHGameplayViewController(), animated: true)
+  }
+
   // MARK: - Data Loading
 
   private func loadSessions() {
@@ -433,12 +452,14 @@ class MainViewController: UIViewController {
       case .craps:
         pageSessions[i] = allSessions.filter {
           $0.isCrapsSession
-            || (!$0.isBlackjackSession && !$0.isBaccaratSession && !$0.isCraplessCrapsSession)
+            || (!$0.isHandBasedSession && !$0.isCraplessCrapsSession)
         }
       case .craplessCraps:
         pageSessions[i] = allSessions.filter { $0.isCraplessCrapsSession }
       case .baccarat:
         pageSessions[i] = allSessions.filter { $0.isBaccaratSession }
+      case .uth:
+        pageSessions[i] = allSessions.filter { $0.isUTHSession }
       }
       pageTableViews[i].reloadData()
     }
@@ -582,6 +603,8 @@ extension MainViewController: UITableViewDelegate {
         gameplayVC = BlackjackGameplayViewController(resumingSession: session)
       } else if session.isBaccaratSession {
         gameplayVC = BaccaratGameplayViewController(resumingSession: session)
+      } else if session.isUTHSession {
+        gameplayVC = UTHGameplayViewController(resumingSession: session)
       } else if session.isCraplessCrapsSession {
         gameplayVC = CrapsGameplayViewController(variant: .crapless, resumingSession: session)
       } else {
@@ -719,6 +742,8 @@ class SessionTableViewCell: UITableViewCell {
       gameTypeLabel.text = session.isMultiplayerSession ? "MULTIPLAYER BLACKJACK" : "SOLO BLACKJACK"
     } else if session.isBaccaratSession {
       gameTypeLabel.text = "BACCARAT"
+    } else if session.isUTHSession {
+      gameTypeLabel.text = "ULTIMATE TEXAS HOLD'EM"
     } else {
       if session.isCrapsSession {
         gameTypeLabel.text = "CRAPS"

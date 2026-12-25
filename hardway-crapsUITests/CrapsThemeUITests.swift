@@ -62,7 +62,7 @@ final class CrapsThemeUITests: XCTestCase {
 
         chooseAppearance("Light")
         try assertCanvas(app, light: true)
-        for game in ["Craps", "Crapless", "Blackjack", "Baccarat"] {
+        for game in ["Craps", "Crapless", "Blackjack", "Baccarat", "UTH"] {
             app.collectionViews.staticTexts[game].firstMatch.tap()
             let start = app.descendants(matching: .any)["newGame.\(game.lowercased())"]
             XCTAssertTrue(start.waitForExistence(timeout: 5))
