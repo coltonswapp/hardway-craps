@@ -41,8 +41,7 @@ class BaseSettingsViewController: UITableViewController {
     }
     
     func setupTableView() {
-        tableView.backgroundColor = HardwayColors.canvas
-        tableView.separatorColor = HardwayColors.surfaceGray
+        applySheetStyle()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 44
@@ -63,10 +62,7 @@ class BaseSettingsViewController: UITableViewController {
     // MARK: - Table View Delegate
     
     override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
-        if let header = view as? UITableViewHeaderFooterView {
-            header.textLabel?.textColor = HardwayColors.label
-            header.textLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        }
+        // System header style, shared by every sheet.
     }
     
     // MARK: - Helper Methods

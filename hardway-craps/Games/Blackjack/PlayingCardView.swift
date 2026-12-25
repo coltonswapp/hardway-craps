@@ -54,7 +54,9 @@ final class PlayingCardView: UIView {
         case two = "2"
     }
     
-    private let backView = UIImageView(image: UIImage(named: "HardwaysCardBack"))
+    /// Face-down layer: a white edge (for drawn designs) around the pattern.
+    private let backView = UIView()
+    private let backPatternView = UIImageView()
     private let valueLabel = UILabel()
     private let suitImageView = UIImageView()
     
@@ -121,6 +123,39 @@ final class PlayingCardView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupView()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(cardBackDesignDidChange),
+            name: .cardBackDesignDidChange, object: nil)
+    }
+
+    /// Corner radius for the card face and back together. Small cards (like the shoe)
+    /// need a smaller radius than the default to look like the same card.
+    var cornerRadius: CGFloat = 8 {
+        didSet {
+            layer.cornerRadius = cornerRadius
+            backView.layer.cornerRadius = cornerRadius
+            setNeedsLayout()
+        }
+    }
+
+    @objc private func cardBackDesignDidChange() {
+        applyBackDesign()
+    }
+
+    private func applyBackDesign() {
+        let design = CardBackDesign.current
+        backPatternView.image = design.image
+        backView.backgroundColor = design.hasEdge ? .white : .clear
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Size the edge from the card's width and step the pattern's corner radius down by it,
+        // so the pattern's corners stay concentric with the card's.
+        let edge = CardBackDesign.current.edgeWidth(forCardWidth: bounds.width)
+        backPatternView.frame = backView.bounds.insetBy(dx: edge, dy: edge)
+        backPatternView.layer.cornerRadius = max(0, cornerRadius - edge)
     }
     
     required init?(coder: NSCoder) {
@@ -128,11 +163,16 @@ final class PlayingCardView: UIView {
     }
     
     func configure(rank: Rank, suit: Suit) {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .kern: -1.5,
-            .foregroundColor: suit.color
-        ]
-        valueLabel.attributedText = NSAttributedString(string: rank.rawValue, attributes: attributes)
+        let text = NSMutableAttributedString(
+            string: rank.rawValue,
+            attributes: [.foregroundColor: suit.color]
+        )
+        // Tighten "10" between its digits only: kern on the last character
+        // shrinks the label's width and clips the glyph's right edge.
+        if text.length > 1 {
+            text.addAttribute(.kern, value: -1.5, range: NSRange(location: 0, length: text.length - 1))
+        }
+        valueLabel.attributedText = text
         suitImageView.image = UIImage(named: suit.imageName)?.withRenderingMode(.alwaysTemplate)
         suitImageView.tintColor = suit.color
     }
@@ -171,13 +211,13 @@ final class PlayingCardView: UIView {
         layer.masksToBounds = true
         
         backView.translatesAutoresizingMaskIntoConstraints = false
-        backView.backgroundColor = HardwayColors.surfaceGray
         backView.layer.cornerRadius = 8
         backView.layer.masksToBounds = true
-        backView.contentMode = .scaleToFill
-        backView.layer.borderWidth = 0
-        backView.layer.borderColor = HardwayColors.label.withAlphaComponent(0.35).cgColor
         backView.alpha = 0
+        backPatternView.contentMode = .scaleToFill
+        backPatternView.layer.masksToBounds = true
+        backView.addSubview(backPatternView)
+        applyBackDesign()
         
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.font = .systemFont(ofSize: 30, weight: .semibold)

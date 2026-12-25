@@ -59,7 +59,7 @@ final class ChipColorSelectionViewController: UITableViewController {
         super.viewDidLoad()
         
         title = "Chip Tint Color"
-        view.backgroundColor = .systemGroupedBackground
+        applySheetStyle()
         
         tableView.backgroundColor = .systemGroupedBackground
         tableView.separatorColor = .separator

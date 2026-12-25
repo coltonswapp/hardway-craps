@@ -263,6 +263,8 @@ class DeckView: UIView {
     }
     
     private func styleDeckCard(_ card: PlayingCardView, isTop: Bool) {
+        // Same proportion as a full-size card (8pt at 120pt tall), so every card in the shoe matches.
+        card.cornerRadius = cardHeight * (8.0 / 120.0) + 0.5
         let light = traitCollection.userInterfaceStyle == .light
         card.layer.masksToBounds = false
         card.layer.shadowColor = UIColor.black.cgColor

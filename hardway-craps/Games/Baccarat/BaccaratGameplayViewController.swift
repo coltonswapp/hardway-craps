@@ -527,8 +527,7 @@ class BaccaratGameplayViewController: BaseGameplayViewController {
     let navigationController = UINavigationController(rootViewController: settingsViewController)
 
     if let sheet = navigationController.sheetPresentationController {
-      sheet.detents = [.medium(), .large()]
-      sheet.prefersGrabberVisible = true
+      sheet.applyAppSheetStyle()
       sheet.largestUndimmedDetentIdentifier = .medium
     }
 

@@ -48,11 +48,13 @@ final class AppSettingsViewController: UITableViewController {
     enum AppearanceRow: Int, CaseIterable {
         case theme
         case chipColor
+        case cardDesign
 
         var title: String {
             switch self {
             case .theme: return "Appearance"
             case .chipColor: return "Chip Tint Color"
+            case .cardDesign: return "Card Design"
             }
         }
 
@@ -60,6 +62,7 @@ final class AppSettingsViewController: UITableViewController {
             switch self {
             case .theme: return "circle.lefthalf.filled"
             case .chipColor: return "paintpalette.fill"
+            case .cardDesign: return "rectangle.portrait.on.rectangle.portrait.fill"
             }
         }
     }
@@ -203,8 +206,7 @@ final class AppSettingsViewController: UITableViewController {
 
     private func setupTableView() {
         // Use standard iOS grouped table view appearance
-        tableView.backgroundColor = HardwayColors.canvas
-        tableView.separatorColor = .separator
+        applySheetStyle()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "ChipColorCell")
         tableView.register(UITableViewHeaderFooterView.self, forHeaderFooterViewReuseIdentifier: "SectionFooter")
@@ -375,28 +377,26 @@ final class AppSettingsViewController: UITableViewController {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.textLabel?.text = row.title
             cell.textLabel?.textColor = HardwayColors.primaryText
-            cell.backgroundColor = HardwayColors.surfaceGray
             cell.selectionStyle = .none
             cell.accessoryView = GameAppearance.makeMenuButton()
             cell.accessoryView?.sizeToFit()
             return cell
-        case .chipColor:
-            return configureChipColorCell(at: indexPath)
+        case .chipColor, .cardDesign:
+            return configureChipColorCell(at: indexPath, row: row)
         }
     }
     
-    private func configureChipColorCell(at indexPath: IndexPath) -> UITableViewCell {
+    private func configureChipColorCell(at indexPath: IndexPath, row: AppearanceRow) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "ChipColorCell", for: indexPath)
         
         // Configure title
-        cell.backgroundColor = HardwayColors.surfaceGray
-        cell.textLabel?.text = AppearanceRow.chipColor.title
+        cell.textLabel?.text = row.title
         cell.textLabel?.font = .systemFont(ofSize: 17)
         cell.textLabel?.textColor = HardwayColors.primaryText
         
         // Configure icon
         let iconConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-        if let symbolImage = UIImage(systemName: AppearanceRow.chipColor.iconName, withConfiguration: iconConfig) {
+        if let symbolImage = UIImage(systemName: row.iconName, withConfiguration: iconConfig) {
             let iconColor = UIColor.systemBlue
             cell.imageView?.image = symbolImage.withTintColor(iconColor, renderingMode: .alwaysOriginal)
             cell.imageView?.tintColor = iconColor
@@ -421,7 +421,6 @@ final class AppSettingsViewController: UITableViewController {
     }
     
     private func configureCell(_ cell: UITableViewCell, icon: String, title: String, isDestructive: Bool = false) {
-        cell.backgroundColor = HardwayColors.surfaceGray
         // Configure cell with standard iOS Settings style
         cell.textLabel?.text = title
         cell.textLabel?.font = .systemFont(ofSize: 17)
@@ -562,6 +561,8 @@ final class AppSettingsViewController: UITableViewController {
         case .chipColor:
             let chipColorVC = ChipColorSelectionViewController()
             navigationController?.pushViewController(chipColorVC, animated: true)
+        case .cardDesign:
+            navigationController?.pushViewController(CardDesignSelectionViewController(), animated: true)
         }
     }
 

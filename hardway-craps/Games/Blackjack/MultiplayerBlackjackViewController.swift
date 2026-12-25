@@ -2415,8 +2415,7 @@ class MultiplayerBlackjackViewController: BaseGameplayViewController, UIScrollVi
         
         let nav = UINavigationController(rootViewController: settingsVC)
         if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
+            sheet.applyAppSheetStyle()
             sheet.largestUndimmedDetentIdentifier = .medium
         }
         present(nav, animated: true)
@@ -2436,8 +2435,7 @@ class MultiplayerBlackjackViewController: BaseGameplayViewController, UIScrollVi
         }
         let nav = UINavigationController(rootViewController: debugVC)
         if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
+            sheet.applyAppSheetStyle()
         }
         present(nav, animated: true)
     }

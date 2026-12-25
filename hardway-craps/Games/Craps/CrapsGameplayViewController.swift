@@ -630,8 +630,7 @@ class CrapsGameplayViewController: UIViewController {
     let navigationController = UINavigationController(rootViewController: settingsVC)
 
     if let sheet = navigationController.sheetPresentationController {
-      sheet.detents = [.medium(), .large()]
-      sheet.prefersGrabberVisible = true
+      sheet.applyAppSheetStyle()
       sheet.largestUndimmedDetentIdentifier = .medium
     }
     present(navigationController, animated: true)

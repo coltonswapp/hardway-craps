@@ -919,8 +919,7 @@ class BlackjackGameplayViewController: BaseGameplayViewController {
 
         // Configure sheet presentation with detents
         if let sheet = navigationController.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
+            sheet.applyAppSheetStyle()
             sheet.largestUndimmedDetentIdentifier = .medium
         }
 
