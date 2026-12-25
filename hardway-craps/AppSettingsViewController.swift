@@ -12,12 +12,14 @@ final class AppSettingsViewController: UITableViewController {
     enum Section: Int, CaseIterable {
         case general
         case appearance
+        case practice
         case debug
 
         var title: String? {
             switch self {
             case .general: return "GENERAL"
             case .appearance: return "APPEARANCE"
+            case .practice: return "PRACTICE"
             case .debug: return "DEBUG"
             }
         }
@@ -230,6 +232,8 @@ final class AppSettingsViewController: UITableViewController {
             return GeneralRow.allCases.count
         case .appearance:
             return AppearanceRow.allCases.count
+        case .practice:
+            return 1
         case .debug:
             return DebugRow.allCases.count
         }
@@ -327,6 +331,13 @@ final class AppSettingsViewController: UITableViewController {
             return configureGeneralCell(at: indexPath)
         case .appearance:
             return configureAppearanceCell(at: indexPath)
+        case .practice:
+            let cell = tableView.dequeueReusableCell(withIdentifier: "SettingsCell", for: indexPath)
+            configureCell(cell, icon: "brain.head.profile", title: "Card Counting Trainer")
+            cell.accessoryType = .disclosureIndicator
+            cell.accessoryView = nil
+            cell.accessibilityIdentifier = "settings.countTrainer"
+            return cell
         case .debug:
             return configureDebugCell(at: indexPath)
         }
@@ -452,6 +463,8 @@ final class AppSettingsViewController: UITableViewController {
             handleGeneralRowSelection(at: indexPath)
         case .appearance:
             handleAppearanceRowSelection(at: indexPath)
+        case .practice:
+            present(CountTrainerNavigationController(), animated: true)
         case .debug:
             handleDebugRowSelection(at: indexPath)
         }
